@@ -1243,8 +1243,8 @@ paths:
       responses:
         '200':
           description: >
-            Shared player - role, mode, team, event, expiresAt, atak ({qrString, expiresAt})
-            and itak (best effort, may be null). Leader - role, access_token, refresh_token,
+            Shared player - role, mode, team, event, expiresAt and atak ({qrString, expiresAt}).
+            Leader - role, access_token, refresh_token,
             expiresAt, team, event, user and leaderName. Leader link with a normal user
             session - role, mode `leader-account`, redirect (`/events/my-team?eventId=..&teamId=..`),
             team and event

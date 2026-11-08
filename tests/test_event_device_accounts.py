@@ -101,9 +101,6 @@ class FakeOTS(ColorFakeOTS):
             raise RuntimeError('qr delete failed')
         self.qr_deletes.append(username)
 
-    def get_itak_qr_string(self, username):
-        raise RuntimeError('not supported')
-
 
 @pytest.fixture
 def ots(monkeypatch):

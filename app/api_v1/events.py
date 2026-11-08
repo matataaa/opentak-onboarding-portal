@@ -1363,15 +1363,6 @@ def _join_as_player_shared(event, team, link):
             _discard_device_account(username, session)
         return error
 
-    # iTAK enrollment is best-effort for shared mode (the OTS endpoint returns
-    # plain text the client does not yet handle); never fail the join over it.
-    itak_payload = None
-    try:
-        itak = otsClient.get_itak_qr_string(username)
-        itak_payload = itak.get('response', itak) if isinstance(itak, dict) else itak
-    except Exception:
-        current_app.logger.info('iTAK enrollment not available for %s', username)
-
     response = jsonify({
         'role': 'player',
         'mode': 'shared',
@@ -1379,7 +1370,6 @@ def _join_as_player_shared(event, team, link):
         'event': {'id': event.id, 'name': event.name},
         'expiresAt': event.validUntil.isoformat() if event.validUntil else None,
         'atak': atak_info,
-        'itak': itak_payload,
     })
     if new_key:
         secure = request.is_secure or request.headers.get('X-Forwarded-Proto', '').lower() == 'https'
