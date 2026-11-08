@@ -1388,8 +1388,20 @@ def set_password():
                 deleted = False
             return _group_failure(failed, not deleted, 'the password was not set', code='ots_groups_refused')
 
-        user.has_password = True
-        db.session.commit()
+        try:
+            user.has_password = True
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            current_app.logger.exception(f"Set password: could not save has_password for {user.username}")
+            body = {'error': 'Failed to set password', 'otsMayDiffer': False}
+            try:
+                delete_user_if_present(ots, user.username)
+            except Exception as e:
+                current_app.logger.error(f"Set password: could not delete the OTS account '{user.username}' after the "
+                                         f"local save failed; OTS and the portal now differ: {e}")
+                body['otsMayDiffer'] = True
+            return jsonify(body), 500
 
         return jsonify({'message': 'Password set successfully'}), 200
 

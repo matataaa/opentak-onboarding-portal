@@ -8,7 +8,7 @@ from flask_jwt_extended import jwt_required
 from app.api_v1 import api_v1
 from app.rbac import has_permission, require_permission
 from app.models import EventTeamModel, OTSGroupModel, UserModel, db
-from app.api_v1.users import _group_failure
+from app.api_v1.users import OTS_MAY_DIFFER_ERROR, _group_failure
 from app.ots import apply_group_memberships, match_ots_username
 from app.pagination import search_and_paginate
 import datetime
@@ -64,6 +64,27 @@ def _set_local_direction(group, user, dirs):
     else:
         db.session.add(GroupUserAssociation(group_id=group.id, user_id=user.id, direction=direction))
     db.session.commit()
+
+
+def _save_local_direction(client, group, user, ots_name, old_dirs, new_dirs):
+    """Save the local membership after OTS moved ots_name from old_dirs to new_dirs.
+
+    Returns None, or a 500 response after putting OTS back to old_dirs when the save failed.
+    """
+    try:
+        _set_local_direction(group, user, new_dirs)
+        return None
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception(f"Could not save the membership of {ots_name} in group '{group.name}', reverting OTS")
+    # A failed revert puts OTS back to new_dirs itself, so OTS then differs from the portal
+    failed, _ = apply_group_memberships(
+        client, ots_name, {(group.name, d) for d in new_dirs}, {(group.name, d) for d in old_dirs})
+    if failed:
+        return jsonify({'error': 'Could not save the change in the portal. ' + OTS_MAY_DIFFER_ERROR,
+                        'otsMayDiffer': True}), 500
+    return jsonify({'error': 'Could not save the change in the portal; nothing was changed',
+                    'otsMayDiffer': False}), 500
 
 
 def _event_teams_of(group):
@@ -374,7 +395,9 @@ def add_group_member(group_id):
 
         # Track locally
         if user:
-            _set_local_direction(group, user, new_dirs)
+            error = _save_local_direction(otsClient, group, user, ots_name, old_dirs, new_dirs)
+            if error:
+                return error
 
         current_app.logger.info(f"Set user {username} in group '{group.name}' direction={direction}")
 
@@ -382,9 +405,10 @@ def add_group_member(group_id):
             'message': f'Added {username} to group {group.name} ({direction})'
         }), 200
 
-    except Exception as e:
+    except Exception:
         db.session.rollback()
-        return jsonify({'error': f'Failed to add member: {str(e)}'}), 400
+        current_app.logger.exception(f"Failed to add {username} to group '{group.name}'")
+        return jsonify({'error': 'Failed to add member'}), 500
 
 
 @api_v1.route('/groups/<int:group_id>/members/<path:username>', methods=['DELETE'])
@@ -420,7 +444,9 @@ def remove_group_member(group_id, username):
 
         # Update local tracking
         if user:
-            _set_local_direction(group, user, target)
+            error = _save_local_direction(otsClient, group, user, ots_name, ots_dirs, target)
+            if error:
+                return error
 
         current_app.logger.info(f"Removed user {username} from group '{group.name}' direction={direction}")
 
@@ -428,9 +454,10 @@ def remove_group_member(group_id, username):
             'message': f'Removed {username} from group {group.name} ({direction})'
         }), 200
 
-    except Exception as e:
+    except Exception:
         db.session.rollback()
-        return jsonify({'error': f'Failed to remove member: {str(e)}'}), 400
+        current_app.logger.exception(f"Failed to remove {username} from group '{group.name}'")
+        return jsonify({'error': 'Failed to remove member'}), 500
 
 
 @api_v1.route('/groups/sync', methods=['POST'])

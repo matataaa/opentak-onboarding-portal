@@ -268,3 +268,75 @@ def test_exact_name_wins_over_case_variant(client, admin, ots, setup):
     assert r.status_code == 200, r.get_json()
     ots.remove_user_from_group.assert_called_once_with('gmfuser', 'gmf_group', 'IN')
     assert _row(group, user) is None
+
+
+def _fail_next_commit(monkeypatch, db):
+    """Make the next db.session.commit raise once; later commits work again."""
+    original = db.session.commit
+    state = {'failed': False}
+
+    def commit():
+        if not state['failed']:
+            state['failed'] = True
+            raise RuntimeError('database gone')
+        return original()
+    monkeypatch.setattr(db.session, 'commit', commit)
+
+
+def test_add_local_save_failure_reverts_ots(client, admin, ots, setup, monkeypatch, db):
+    group, user = setup('IN')
+    ots.members(('gmfuser', 'IN'))
+    _fail_next_commit(monkeypatch, db)
+    r = client.post(f'{API}/groups/{group.id}/members', headers=admin, json={'userId': user.id, 'direction': 'OUT'})
+    assert r.status_code == 500
+    body = r.get_json()
+    assert body['otsMayDiffer'] is False and 'nothing was changed' in body['error']
+    # OUT added and IN removed, then put back: IN re-added, OUT removed again
+    assert ots.add_user_to_group.call_args_list == [call('gmfuser', 'gmf_group', 'OUT'), call('gmfuser', 'gmf_group', 'IN')]
+    assert ots.remove_user_from_group.call_args_list == [call('gmfuser', 'gmf_group', 'IN'),
+                                                          call('gmfuser', 'gmf_group', 'OUT')]
+    assert _row(group, user) == 'IN'
+
+
+def test_add_local_save_failure_with_failed_revert_sets_ots_may_differ(client, admin, ots, setup, monkeypatch, db):
+    group, user = setup()
+    _fail_next_commit(monkeypatch, db)
+    ots.fail = {('remove', 'IN'): 500}  # only the revert removes
+    r = client.post(f'{API}/groups/{group.id}/members', headers=admin, json={'userId': user.id, 'direction': 'IN'})
+    assert r.status_code == 500
+    body = r.get_json()
+    assert body['otsMayDiffer'] is True and 'may differ' in body['error']
+    assert _row(group, user) is None
+
+
+def test_remove_local_save_failure_reverts_ots(client, admin, ots, setup, monkeypatch, db):
+    group, user = setup('BOTH')
+    ots.members(('gmfuser', 'IN'), ('gmfuser', 'OUT'))
+    _fail_next_commit(monkeypatch, db)
+    r = client.delete(f'{API}/groups/{group.id}/members/gmfuser?direction=OUT', headers=admin)
+    assert r.status_code == 500
+    assert r.get_json()['otsMayDiffer'] is False
+    ots.remove_user_from_group.assert_called_once_with('gmfuser', 'gmf_group', 'OUT')
+    ots.add_user_to_group.assert_called_once_with('gmfuser', 'gmf_group', 'OUT')  # put back
+    assert _row(group, user) == 'BOTH'
+
+
+def test_remove_local_save_failure_with_failed_revert_sets_ots_may_differ(client, admin, ots, setup, monkeypatch, db):
+    group, user = setup('IN')
+    ots.members(('gmfuser', 'IN'))
+    _fail_next_commit(monkeypatch, db)
+    ots.fail = {('add', 'IN'): 500}  # only the revert adds
+    r = client.delete(f'{API}/groups/{group.id}/members/gmfuser?direction=IN', headers=admin)
+    assert r.status_code == 500
+    body = r.get_json()
+    assert body['otsMayDiffer'] is True and 'may differ' in body['error']
+    assert _row(group, user) == 'IN'
+
+
+def test_unexpected_error_does_not_echo_details(client, admin, ots, setup, monkeypatch):
+    group, user = setup()
+    monkeypatch.setattr('app.api_v1.groups.apply_group_memberships',
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError('secret detail')))
+    r = client.post(f'{API}/groups/{group.id}/members', headers=admin, json={'userId': user.id, 'direction': 'IN'})
+    assert r.status_code == 500
+    assert r.get_json() == {'error': 'Failed to add member'}

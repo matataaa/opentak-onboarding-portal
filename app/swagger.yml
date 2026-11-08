@@ -962,6 +962,19 @@ paths:
                       type: string
                   otsMayDiffer:
                     type: boolean
+        '500':
+          description: >
+            The portal could not save the change: the new OTS account is deleted again and the
+            password is not set; `otsMayDiffer` is true if deleting the OTS account failed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  otsMayDiffer:
+                    type: boolean
         '503':
           description: TAK server unreachable
 
@@ -3372,13 +3385,26 @@ paths:
         '200':
           description: Member set
         '400':
-          description: Invalid direction, no username or userId, or the local update failed
+          description: Invalid direction, or no username or userId
         '403':
           description: Group admin role required
         '404':
           description: Group or user not found
         '409':
           description: The group is flagged as missing in OTS
+        '500':
+          description: >
+            The portal could not save the change (or another error occurred). After a failed local save
+            the change is reverted in OTS; `otsMayDiffer` is true if that revert failed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  otsMayDiffer:
+                    type: boolean
         '502':
           description: >
             OTS did not accept the change, or the group's member list could not be read from OTS
@@ -3429,11 +3455,24 @@ paths:
         '200':
           description: Member removed
         '400':
-          description: Invalid direction, or the local update failed
+          description: Invalid direction
         '403':
           description: Group admin role required
         '404':
           description: Group not found
+        '500':
+          description: >
+            The portal could not save the change (or another error occurred). After a failed local save
+            the change is reverted in OTS; `otsMayDiffer` is true if that revert failed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  otsMayDiffer:
+                    type: boolean
         '502':
           description: >
             OTS did not accept the change, or the group's member list could not be read from OTS

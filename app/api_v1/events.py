@@ -1175,7 +1175,7 @@ def _device_limit_error(event, team, link, leader=False):
 def _ots_username_exists(username):
     """True/False if OTS knows the username, None if that could not be determined."""
     try:
-        body = otsClient.get_users(username=username)
+        body = otsClient.get_users(username=username, per_page=100)
         results = body.get('response', {}).get('results', []) if isinstance(body, dict) else []
         return any(u.get('username') == username for u in results)
     except Exception:
@@ -1282,15 +1282,19 @@ def _discard_device_account(username, session=None):
     """Remove a half-provisioned device account.
 
     The OTS account is deleted first; the session row (the cleanup ledger) is
-    only dropped if that worked. Otherwise it stays and the close job
-    deactivates the account when the event ends.
+    only dropped if that worked or OTS has no such account. Otherwise it stays
+    and the close job deactivates the account when the event ends.
     """
     try:
         otsClient.delete_user(username)
-    except Exception:
-        current_app.logger.exception(
-            'Failed to remove OTS account %s; keeping its session for the close job', username)
-        return
+    except Exception as e:
+        # Device account names are exact: a 400 for an account OTS does not have
+        # means it is already gone. Anything else may have left it in place.
+        gone = isinstance(e, BadRequestError) and _ots_username_exists(username) is False
+        if not gone:
+            current_app.logger.exception(
+                'Failed to remove OTS account %s; keeping its session for the close job', username)
+            return
     if session is None:
         return
     try:
