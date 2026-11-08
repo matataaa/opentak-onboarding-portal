@@ -6,6 +6,7 @@ Checks system settings to honor user preferences
 from app.models import SystemSettingsModel, UserModel, UserRoleModel
 from app.email import send_html_email
 from flask import current_app
+from markupsafe import escape
 import logging
 
 
@@ -79,10 +80,10 @@ def notify_admin_pending_registration(username, email, first_name, last_name, ca
         message = f"""A new user has registered and is awaiting email verification.
 
 User Details:
-- Username: {username}
-- Name: {first_name} {last_name}
-- Callsign: {callsign}
-- Email: {email}
+- Username: {escape(username)}
+- Name: {escape(first_name)} {escape(last_name)}
+- Callsign: {escape(callsign)}
+- Email: {escape(email)}
 
 The user must verify their email address before their account is created. Once verified, you will receive another notification.
 
@@ -139,10 +140,10 @@ def notify_admin_new_registration(username, email, first_name, last_name, callsi
         message = f"""A new user has completed registration and their account has been created.
 
 User Details:
-- Username: {username}
-- Name: {first_name} {last_name}
-- Callsign: {callsign}
-- Email: {email}
+- Username: {escape(username)}
+- Name: {escape(first_name)} {escape(last_name)}
+- Callsign: {escape(callsign)}
+- Email: {escape(email)}
 
 The user has verified their email address and their account is now active.
 

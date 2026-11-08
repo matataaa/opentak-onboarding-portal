@@ -4,6 +4,7 @@ View and manage pending user registrations
 """
 
 from flask import request, jsonify, current_app
+from markupsafe import escape
 from flask_jwt_extended import jwt_required, get_jwt
 from app.api_v1 import api_v1
 from app.api_v1.auth import get_frontend_url
@@ -241,14 +242,14 @@ def create_pending_registration():
             frontend_url = get_frontend_url()
 
             try:
-                welcome_message = f"""Welcome to OpenTAK, {user.firstName}!
+                welcome_message = f"""Welcome to OpenTAK, {escape(user.firstName)}!
 
 Your account has been created by an administrator and is now active.
 
 Your Account Details:
-- Username: {user.username}
-- Email: {user.email}
-- Callsign: {user.callsign}
+- Username: {escape(user.username)}
+- Email: {escape(user.email)}
+- Callsign: {escape(user.callsign)}
 
 Getting Started:
 1. Login to the portal at {frontend_url}/login
@@ -305,7 +306,7 @@ The OpenTAK Team"""
 
         verification_link = f"{frontend_url}/verify-email?token={verification_token}"
 
-        welcome_message = f"""Hello {data['firstName']} {data['lastName']},
+        welcome_message = f"""Hello {escape(data['firstName'])} {escape(data['lastName'])},
 
 Thank you for registering with OpenTAK Onboarding Portal!
 
@@ -316,9 +317,9 @@ Please click the link below to verify your email address and complete your regis
 This link will expire on {expires_at.strftime('%Y-%m-%d at %H:%M')}.
 
 Your registration details:
-- Username: {username}
-- Callsign: {data['callsign']}
-- Email: {data['email']}
+- Username: {escape(username)}
+- Callsign: {escape(data['callsign'])}
+- Email: {escape(data['email'])}
 
 If you did not request this registration, please ignore this email.
 
@@ -443,7 +444,7 @@ def update_pending_registration(pending_id):
 
         verification_link = f"{frontend_url}/verify-email?token={pending.verification_token}"
 
-        welcome_message = f"""Hello {pending.firstName} {pending.lastName},
+        welcome_message = f"""Hello {escape(pending.firstName)} {escape(pending.lastName)},
 
 Your registration details have been updated. Please verify your email address to complete your registration:
 
@@ -452,9 +453,9 @@ Your registration details have been updated. Please verify your email address to
 This link will expire on {pending.expires_at.strftime('%Y-%m-%d at %H:%M')}.
 
 Your updated registration details:
-- Username: {pending.username}
-- Callsign: {pending.callsign}
-- Email: {pending.email}
+- Username: {escape(pending.username)}
+- Callsign: {escape(pending.callsign)}
+- Email: {escape(pending.email)}
 
 If you did not request this update, please contact an administrator.
 
@@ -569,7 +570,7 @@ def resend_verification_email(pending_id):
 
         verification_link = f"{frontend_url}/verify-email?token={pending.verification_token}"
 
-        welcome_message = f"""Hello {pending.firstName} {pending.lastName},
+        welcome_message = f"""Hello {escape(pending.firstName)} {escape(pending.lastName)},
 
 This is a reminder to verify your email address for your OpenTAK Portal registration.
 
@@ -580,9 +581,9 @@ Please click the link below to complete your registration:
 This link will expire on {pending.expires_at.strftime('%Y-%m-%d at %H:%M')}.
 
 Your registration details:
-- Username: {pending.username}
-- Callsign: {pending.callsign}
-- Email: {pending.email}
+- Username: {escape(pending.username)}
+- Callsign: {escape(pending.callsign)}
+- Email: {escape(pending.email)}
 
 If you did not request this registration, please ignore this email.
 
@@ -731,14 +732,14 @@ def approve_pending_registration(pending_id):
         try:
             frontend_url = get_frontend_url()
 
-            welcome_message = f"""Welcome to OpenTAK, {user.firstName}!
+            welcome_message = f"""Welcome to OpenTAK, {escape(user.firstName)}!
 
 Your account has been approved by an administrator and is now active. You can now start using the OpenTAK Portal.
 
 Your Account Details:
-- Username: {user.username}
-- Email: {user.email}
-- Callsign: {user.callsign}
+- Username: {escape(user.username)}
+- Email: {escape(user.email)}
+- Callsign: {escape(user.callsign)}
 
 Getting Started:
 1. Login to the portal at {frontend_url}/login
