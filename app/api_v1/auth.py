@@ -148,6 +148,19 @@ def login():
         # Extract response data from OTS profile
         ots_data = ots_profile.get('response', {})
 
+        # Portal usernames are lowercase, but OTS looks accounts up by exact name:
+        # an OTS account with capitals would drift from its local user, so refuse it
+        ots_username = ots_data.get('username') if isinstance(ots_data, dict) else None
+        if isinstance(ots_username, str) and ots_username and ots_username != ots_username.lower():
+            current_app.logger.warning(
+                f"Login: refused OTS account '{ots_username}': username contains capital letters"
+            )
+            return jsonify({
+                'error': 'Your TAK server account name contains capital letters, which the portal '
+                         'does not support. Ask an administrator to recreate it in lowercase.',
+                'code': 'ots_username_not_lowercase'
+            }), 403
+
         # Get or create local user
         from app.models import db
         user = UserModel.get_user_by_username(username)
@@ -198,7 +211,11 @@ def login():
         # Sync groups from OTS
         from app.models import OTSGroupModel
         from app.api_v1.events import EVENT_GROUP_RE
-        ots_groups_data = ots_data.get('groups', [])
+        ots_groups_data = ots_data.get('groups')
+        # Only a groups list is a full picture; without one nothing is removed below
+        groups_listed = isinstance(ots_groups_data, list)
+        if not groups_listed:
+            ots_groups_data = []
         # group_memberships carries the direction per membership (older OTS versions lack it)
         ots_memberships = ots_data.get('group_memberships')
         ots_directions = None
@@ -237,6 +254,22 @@ def login():
                     if login_assoc and login_assoc.direction != ots_direction:
                         current_app.logger.info(f"Login: Direction of group {group_name} for user {username} {login_assoc.direction} -> {ots_direction}")
                         login_assoc.direction = ots_direction
+
+        if groups_listed:
+            # Mirror removals: drop memberships OTS no longer lists for this user
+            from app.models import GroupUserAssociation
+            ots_group_names = {
+                g.get('name') if isinstance(g, dict) else str(g) for g in ots_groups_data}
+            if isinstance(ots_memberships, list):
+                ots_group_names.update(
+                    m.get('group_name') for m in ots_memberships if isinstance(m, dict))
+            for login_assoc in GroupUserAssociation.query.filter_by(user_id=user.id).all():
+                group = login_assoc.group
+                if (group.name in ots_group_names or EVENT_GROUP_RE.match(group.name)
+                        or group.missing_in_ots):
+                    continue
+                db.session.delete(login_assoc)
+                current_app.logger.info(f"Login: Removed group {group.name} from user {username}, OTS no longer lists it")
 
         # Commit the changes
         db.session.commit()

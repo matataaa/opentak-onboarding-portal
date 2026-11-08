@@ -136,6 +136,8 @@ function Login() {
         const safeNext = next && next.startsWith('/') && !next.startsWith('//') ? next : null;
         navigate(safeNext || '/dashboard');
       }
+    } else if (result.code === 'ots_username_not_lowercase') {
+      setError(t('auth.otsUsernameNotLowercase'));
     } else {
       setError(result.error);
     }

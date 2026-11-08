@@ -814,6 +814,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '403':
+          description: >
+            The OTS account name contains capital letters (`code`: `ots_username_not_lowercase`).
+            The portal only supports lowercase usernames; no local user is created or synced and
+            no tokens are issued. An administrator must recreate the account in OTS in lowercase.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /auth/refresh:
     post:

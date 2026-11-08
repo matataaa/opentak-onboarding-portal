@@ -90,7 +90,11 @@ function KioskLogin() {
 
       setState('confirm');
     } catch (err) {
-      setError(err.response?.data?.error || 'Login failed');
+      if (err.response?.data?.code === 'ots_username_not_lowercase') {
+        setError(t('auth.otsUsernameNotLowercase'));
+      } else {
+        setError(err.response?.data?.error || 'Login failed');
+      }
     } finally {
       setLoading(false);
     }

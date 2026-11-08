@@ -91,6 +91,7 @@
     "oidcLoginFailed": "OIDC login failed",
     "magicLinkFailed": "Magic link login failed",
     "invalidMagicLink": "Invalid or expired magic link",
+    "otsUsernameNotLowercase": "Your TAK server account name contains capital letters, which the portal does not support. Ask an administrator to recreate it in lowercase.",
     "failedSendLink": "Failed to send login link",
     "validatingCode": "Validating onboarding code...",
     "invalidCode": "Invalid Onboarding Code",

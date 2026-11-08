@@ -91,6 +91,7 @@
     "oidcLoginFailed": "OIDC-Anmeldung fehlgeschlagen",
     "magicLinkFailed": "Anmeldung per Magic-Link fehlgeschlagen",
     "invalidMagicLink": "Ungültiger oder abgelaufener Magic-Link",
+    "otsUsernameNotLowercase": "Der Name deines TAK-Server-Kontos enthält Großbuchstaben; das unterstützt das Portal nicht. Bitte einen Administrator, das Konto in Kleinbuchstaben neu anzulegen.",
     "failedSendLink": "Senden des Anmeldelinks fehlgeschlagen",
     "validatingCode": "Onboarding-Code wird validiert...",
     "invalidCode": "Ungültiger Onboarding-Code",
