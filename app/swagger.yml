@@ -751,6 +751,30 @@ components:
             How HQ devices take part in the other teams' groups. OUT (default) = HQ
             sees every team, the teams do not see HQ; BOTH = the teams also see HQ
             (orders); IN = HQ only sends to the teams. Teams never see each other.
+        membershipLeadHours:
+          type: integer
+          minimum: 0
+          maximum: 168
+          default: 4
+          description: >
+            How many hours before validFrom the event's members are put in their team
+            groups (they stay in them until validUntil)
+        registrationCodeId:
+          type: integer
+          nullable: true
+          description: >
+            The event-level onboarding code players register with. It carries no OTS
+            group of a team in the event: players get their team at the event.
+        registrationCode:
+          type: object
+          nullable: true
+          properties:
+            id: {type: integer}
+            name: {type: string}
+            onboardingCode:
+              type: string
+              nullable: true
+              description: Null when the code carries a role with permissions the caller does not hold
         createdAt:
           type: string
           format: date-time
@@ -1103,9 +1127,9 @@ paths:
         - Events
       summary: Create an event (events_admin only) 🔒
       description: >
-        An event with playerAccessMode `shared` requires `validUntil`; the device
-        accounts it creates expire with the event. organizerTeamId can only be set
-        with PUT once the team has a link in the event.
+        Every event requires `validUntil`; device accounts and team memberships end
+        with the event. organizerTeamId can only be set with PUT once the team has a
+        link in the event.
       security:
         - bearerAuth: []
       requestBody:
@@ -1114,16 +1138,21 @@ paths:
           application/json:
             schema:
               type: object
-              required: [name]
+              required: [name, validUntil]
               properties:
                 name: {type: string}
                 description: {type: string, nullable: true}
                 validFrom: {type: string, format: date-time, nullable: true}
-                validUntil: {type: string, format: date-time, nullable: true}
+                validUntil: {type: string, format: date-time}
                 playerAccessMode: {type: string, enum: [shared, individual], default: individual}
                 accountCleanup: {type: string, enum: [deactivate, delete], default: deactivate}
                 active: {type: boolean, default: true}
                 organizerDirection: {type: string, enum: [BOTH, IN, OUT], default: OUT}
+                membershipLeadHours: {type: integer, minimum: 0, maximum: 168, default: 4}
+                registrationCodeId:
+                  type: integer
+                  nullable: true
+                  description: An existing onboarding code the caller may hand out
                 organizerTeamId:
                   type: integer
                   nullable: true
@@ -1137,8 +1166,13 @@ paths:
                 $ref: '#/components/schemas/Event'
         '400':
           description: >
-            Invalid input, playerAccessMode `shared` without validUntil, invalid
-            organizerDirection, or an organizerTeamId
+            Invalid input, no validUntil, membershipLeadHours not an integer from 0 to
+            168, unknown registrationCodeId, invalid organizerDirection, or an
+            organizerTeamId
+        '403':
+          description: >
+            Events admin access required, or the registration code carries a role with
+            permissions the caller does not hold
 
   /events/{id}:
     put:
@@ -1152,6 +1186,10 @@ paths:
         account (organizerTeamId null removes the organizer memberships). OTS
         failures never fail the request; submitting the same values again retries
         the accounts that failed (the periodic event job also retries them).
+        validUntil cannot be cleared; when playerAccessMode or validUntil is sent and
+        the event would have no validUntil, the request is refused (older events
+        without one can still get other edits). registrationCodeId is only checked
+        when it changes.
       security:
         - bearerAuth: []
       parameters:
@@ -1179,6 +1217,14 @@ paths:
                   nullable: true
                   description: A team with a link in this event and a usable OTS group, or null
                 organizerDirection: {type: string, enum: [BOTH, IN, OUT]}
+                membershipLeadHours: {type: integer, minimum: 0, maximum: 168}
+                registrationCodeId:
+                  type: integer
+                  nullable: true
+                  description: >
+                    An existing onboarding code the caller may hand out that carries no OTS
+                    group of a team in this event (teams with a link or a personal leader
+                    designation), or null
       responses:
         '200':
           description: >
@@ -1192,11 +1238,42 @@ paths:
                   - $ref: '#/components/schemas/ReprovisionCounts'
         '400':
           description: >
-            Invalid input, the result would be a shared event without validUntil,
-            organizerDirection not one of BOTH, IN, OUT, or organizerTeamId not a team
-            with a link in this event and a usable OTS group
+            Invalid input, the result would be an event without validUntil,
+            membershipLeadHours not an integer from 0 to 168, registrationCodeId unknown
+            or carrying the OTS group of a team in this event, organizerDirection not
+            one of BOTH, IN, OUT, or organizerTeamId not a team with a link in this
+            event and a usable OTS group
+        '403':
+          description: >
+            Events admin access required, or the new registration code carries a role
+            with permissions the caller does not hold
         '404':
           description: Event not found
+    delete:
+      tags:
+        - Events
+      summary: Delete an event (events.delete) 🔒
+      description: >
+        Deletes the event with its links, closed sessions, leader sessions and personal
+        leader designations.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Event deleted
+        '404':
+          description: Event not found
+        '409':
+          description: >
+            The event still has open sessions, or OTS group memberships it gave its
+            members (event_group_grants) that are not removed yet; end the event and
+            wait for the cleanup, then delete it
 
   /events/join/{token}:
     post:
@@ -2857,6 +2934,8 @@ paths:
           description: Onboarding admin access required, or the code carries a role with permissions the caller does not hold
         '404':
           description: Not found, also when the code carries a privileged role and the caller is not an administrator
+        '409':
+          description: The code is the registration code of an event; choose another code for that event first
 
   /pending-registrations:
     post:

@@ -45,7 +45,7 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 # SEEDS below) must be revisited on purpose.
 UPSTREAM_REV = '4b754g491aa1'
 
-HEAD_REV = 'f1a2b3c4d5e7'
+HEAD_REV = 'c4d5e6f7a8b9'
 # The revision whose downgrade refuses while created_by is NULL.
 CREATOR_NULLABLE_REV = 'a1b2c3d4e5f7'
 
@@ -90,7 +90,7 @@ NEW_EMPTY_TABLES = {
     'event_teams': {'id', 'name', 'otsGroupId', 'color', 'createdAt', 'leaderUserId'},
     'events': {'id', 'name', 'description', 'validFrom', 'validUntil', 'playerAccessMode',
                'accountCleanup', 'active', 'createdAt', 'createdBy', 'organizerTeamId',
-               'organizerDirection'},
+               'organizerDirection', 'membershipLeadHours', 'registrationCodeId'},
     'event_links': {'id', 'eventId', 'eventTeamId', 'role', 'tokenHash', 'tokenVersion',
                     'createdAt', 'onboardingCodeId', 'tokenNonce', 'direction'},
     'event_sessions': {'id', 'eventId', 'eventTeamId', 'otsUsername', 'mode', 'createdAt',
@@ -102,6 +102,7 @@ NEW_EMPTY_TABLES = {
     'event_team_leaders': {'id', 'eventId', 'eventTeamId', 'userId', 'source', 'eventLinkId', 'linkVersion',
                            'linkNonce', 'createdAt', 'createdBy'},
     'role_permissions': {'id', 'role_id', 'permission'},
+    'event_group_grants': {'id', 'eventId', 'userId', 'groupName', 'direction', 'addedInOts', 'createdAt'},
 }
 
 NOW = datetime(2026, 1, 15, 12, 0, 0)
@@ -675,10 +676,33 @@ def test_new_and_dropped_schema(up):
     fks = {tuple(f['constrained_columns']): f for f in insp.get_foreign_keys('events')}
     assert fks[('organizerTeamId',)]['referred_table'] == 'event_teams'
     assert fks[('organizerTeamId',)]['name'] == 'fk_events_organizerTeamId_event_teams'
-    for table, col, default in [('event_links', 'direction', 'BOTH'), ('events', 'organizerDirection', 'OUT')]:
+    for table, col, default in [('event_links', 'direction', 'BOTH'), ('events', 'organizerDirection', 'OUT'),
+                                ('events', 'membershipLeadHours', '4')]:
         c = next(c for c in insp.get_columns(table) if c['name'] == col)
         assert not c['nullable'] and default in (c['default'] or ''), f'{table}.{col}: {c}'
+    assert_event_membership_schema(insp)
     engine.dispose()
+
+
+def assert_event_membership_schema(insp):
+    """c4d5e6f7a8b9: registration code FK, team-less sessions (FKs kept), group grants."""
+    fks = {tuple(f['constrained_columns']): f for f in insp.get_foreign_keys('events')}
+    assert fks[('registrationCodeId',)]['referred_table'] == 'onboardingcodes'
+    assert fks[('registrationCodeId',)]['name'] == 'fk_events_registrationCodeId_onboardingcodes'
+    assert fks[('organizerTeamId',)]['referred_table'] == 'event_teams'
+    c = next(c for c in insp.get_columns('event_sessions') if c['name'] == 'eventTeamId')
+    assert c['nullable'], c
+    fks = {tuple(f['constrained_columns']): f['referred_table'] for f in insp.get_foreign_keys('event_sessions')}
+    assert fks == {('eventId',): 'events', ('eventTeamId',): 'event_teams', ('eventLinkId',): 'event_links'}, fks
+    # userId deliberately without FK (like event_leader_sessions.userId)
+    fks = {tuple(f['constrained_columns']): f['referred_table'] for f in insp.get_foreign_keys('event_group_grants')}
+    assert fks == {('eventId',): 'events'}, fks
+    uniques = {u['name']: u['column_names'] for u in insp.get_unique_constraints('event_group_grants')}
+    assert uniques == {'uq_event_group_grants_event_user_group_dir': ['eventId', 'userId', 'groupName', 'direction']}
+    indexes = {i['name']: i['column_names'] for i in insp.get_indexes('event_group_grants')}
+    assert indexes.get('ix_event_group_grants_userId') == ['userId'], indexes
+    nullable = {c['name']: c['nullable'] for c in insp.get_columns('event_group_grants')}
+    assert not any(nullable[n] for n in ('eventId', 'userId', 'groupName', 'direction', 'addedInOts')), nullable
 
 
 CHECK_CONSTRAINTS = {
@@ -806,6 +830,7 @@ def test_create_all_stamped_database(backend, make_db):
         s.ins('group_onboardingcode_association', group_id=s.ids['ogroup1'],
               onboardingcode_id=s.ids['code1'], direction='BOTH')
         ids = s.ids
+    assert_event_membership_schema(sa.inspect(engine))
     engine.dispose()
     assert_constraints(url, ids)
     assert flask_db(url, 'check', check=False).returncode == 0
@@ -911,3 +936,71 @@ def test_onboardedby_usernames_mapped_to_ids(backend, make_db):
     assert isinstance(got[legacy], (int, type(None)))
     assert got[unknown] is None
     assert got[contact] is None
+
+
+EVENT_MEMBERSHIPS_REV = 'c4d5e6f7a8b9'
+
+
+def test_event_memberships_upgrade_and_downgrade(backend, make_db):
+    """c4d5e6f7a8b9: existing events get membershipLeadHours 4, existing sessions keep
+    their team and FKs; downgrade refuses (changing nothing) while team-less sessions
+    or group grants exist, and works once they are gone."""
+    url = make_db(backend)
+    flask_db(url, 'upgrade', 'f1a2b3c4d5e7')
+    engine = sa.create_engine(url)
+    with engine.begin() as c:
+        meta = sa.MetaData()
+        meta.reflect(c)
+        s = Seeder(c, meta)
+        s.ins('events', 'event', name='Old event', playerAccessMode='individual', accountCleanup='deactivate',
+              active=True, organizerDirection='OUT', validUntil=NOW)
+        s.ins('event_teams', 'team', name='Red')
+        s.ins('event_sessions', 'session', eventId=s.ids['event'], eventTeamId=s.ids['team'], mode='individual')
+        ids = s.ids
+    engine.dispose()
+
+    flask_db(url, 'upgrade', 'head')
+    engine = sa.create_engine(url)
+    assert_event_membership_schema(sa.inspect(engine))
+    with engine.begin() as c:
+        row = c.execute(sa.text('SELECT "membershipLeadHours", "registrationCodeId" FROM events')).one()
+        assert tuple(row) == (4, None)
+        assert c.execute(sa.text('SELECT "eventTeamId" FROM event_sessions')).scalar() == ids['team']
+        c.execute(sa.text('INSERT INTO event_sessions ("eventId", "eventTeamId", mode) VALUES (:e, NULL, :m)'),
+                  {'e': ids['event'], 'm': 'individual'})
+        c.execute(sa.text('INSERT INTO event_group_grants ("eventId", "userId", "groupName", direction, "addedInOts") '
+                          'VALUES (:e, 1, :g, :d, :a)'), {'e': ids['event'], 'g': 'red', 'd': 'IN', 'a': True})
+    before = snapshot(engine)
+    engine.dispose()
+
+    proc = flask_db(url, 'downgrade', 'f1a2b3c4d5e7', check=False)
+    assert proc.returncode != 0
+    assert 'event_sessions without a team: 1, event_group_grants: 1' in proc.stderr
+    engine = sa.create_engine(url)
+    assert snapshot(engine) == before  # nothing changed
+    with engine.begin() as c:
+        assert c.execute(sa.text('SELECT version_num FROM alembic_version')).scalar() == EVENT_MEMBERSHIPS_REV
+        c.execute(sa.text('DELETE FROM event_sessions WHERE "eventTeamId" IS NULL'))
+    engine.dispose()
+    proc = flask_db(url, 'downgrade', 'f1a2b3c4d5e7', check=False)
+    assert proc.returncode != 0 and 'event_group_grants: 1' in proc.stderr
+
+    engine = sa.create_engine(url)
+    with engine.begin() as c:
+        c.execute(sa.text('DELETE FROM event_group_grants'))
+    engine.dispose()
+    flask_db(url, 'downgrade', 'f1a2b3c4d5e7')
+    engine = sa.create_engine(url)
+    insp = sa.inspect(engine)
+    assert 'event_group_grants' not in insp.get_table_names()
+    assert not {'membershipLeadHours', 'registrationCodeId'} & {c['name'] for c in insp.get_columns('events')}
+    c = next(c for c in insp.get_columns('event_sessions') if c['name'] == 'eventTeamId')
+    assert not c['nullable']
+    fks = {tuple(f['constrained_columns']): f['referred_table'] for f in insp.get_foreign_keys('event_sessions')}
+    assert fks == {('eventId',): 'events', ('eventTeamId',): 'event_teams', ('eventLinkId',): 'event_links'}, fks
+    with engine.connect() as c:
+        assert c.execute(sa.text('SELECT COUNT(*) FROM event_sessions')).scalar() == 1
+    engine.dispose()
+    flask_db(url, 'upgrade', 'head')
+    proc = flask_db(url, 'check', check=False)
+    assert proc.returncode == 0, f'flask db check:\n{proc.stdout}\n{proc.stderr}'

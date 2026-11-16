@@ -547,9 +547,11 @@ def test_shared_without_valid_until_rejected(client, db, world):
         identity=str(u.id), additional_claims={'roles': ['administrator']})}
     r = client.post('/api/v1/events', json={'name': 'n', 'playerAccessMode': 'shared'}, headers=h)
     assert r.status_code == 400
+    # validUntil is required in individual mode too
     r = client.post('/api/v1/events', json={'name': 'n', 'playerAccessMode': 'individual'}, headers=h)
-    assert r.status_code == 201
-    ind = r.get_json()['id']
+    assert r.status_code == 400
+    # an older individual event without an end time cannot become shared without one
+    ind = _event(db, mode='individual', until_hours=None).id
     assert client.put('/api/v1/events/%d' % ind, json={'playerAccessMode': 'shared'}, headers=h).status_code == 400
     ok = client.put('/api/v1/events/%d' % ind, headers=h, json={
         'playerAccessMode': 'shared', 'validUntil': '2099-01-01T10:00:00'})

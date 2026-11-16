@@ -24,7 +24,7 @@ from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 
 from app.api_v1 import api_v1
-from app.models import db, EventTeamModel, EventModel, EventLinkModel, EventSessionModel, EventLeaderSessionModel, EventTeamLeaderModel, OTSGroupModel, UserModel, OnboardingCodeModel, SystemSettingsModel
+from app.models import db, EventTeamModel, EventModel, EventLinkModel, EventSessionModel, EventLeaderSessionModel, EventTeamLeaderModel, EventGroupGrantModel, OTSGroupModel, UserModel, OnboardingCodeModel, SystemSettingsModel
 from app.ots import apply_group_memberships, otsClient, new_password_error
 from app.exceptions import BadRequestError
 from app.rbac import (CODE_BEYOND_ACTOR_ERROR, drop_fields_without_permission, has_privileged_role, holder_beyond_actor,
@@ -143,8 +143,11 @@ def _code_denied_error(code, privileged_error):
 
 
 def _parse_dt(value):
-    if not value:
+    """ISO date-time string, or None for null/''. Anything else raises ValueError (400)."""
+    if value is None or value == '':
         return None
+    if not isinstance(value, str):
+        raise ValueError('date must be a string')
     return datetime.fromisoformat(value.replace('Z', '+00:00'))
 
 
@@ -181,8 +184,55 @@ def _event_to_dict(event):
         'active': event.active,
         'organizerTeamId': event.organizerTeamId,
         'organizerDirection': event.organizerDirection,
+        'membershipLeadHours': event.membershipLeadHours,
+        'registrationCodeId': event.registrationCodeId,
+        'registrationCode': {
+            'id': event.registrationCode.id,
+            'name': event.registrationCode.name,
+            'onboardingCode': visible_code_value(event.registrationCode),
+        } if event.registrationCode else None,
         'createdAt': event.createdAt.isoformat() if event.createdAt else None,
     }
+
+
+MEMBERSHIP_LEAD_HOURS_MAX = 168
+LEAD_HOURS_ERROR = 'membershipLeadHours must be a whole number of hours from 0 to %d' % MEMBERSHIP_LEAD_HOURS_MAX
+
+
+def _valid_lead_hours(value):
+    return not isinstance(value, bool) and isinstance(value, int) and 0 <= value <= MEMBERSHIP_LEAD_HOURS_MAX
+
+
+def _registration_code_error(code_id, event=None):
+    """Error response for an event registration code (None = valid; a None id clears it).
+
+    The code must exist, be one the current user may hand out, and carry no OTS
+    group of a team in the event (players get their team at the event).
+    """
+    if code_id is None:
+        return None
+    if isinstance(code_id, bool) or not isinstance(code_id, int):
+        return jsonify({'error': 'registrationCodeId must be an integer or null'}), 400
+    code = OnboardingCodeModel.get_onboarding_code_by_id(code_id)
+    if not code:
+        return jsonify({'error': 'Unknown registrationCodeId'}), 400
+    if _code_denied(code):
+        return jsonify({'error': _code_denied_error(
+            code, 'Only an administrator can make this onboarding code the registration code of an event')}), 403
+    if event is not None:
+        # Teams of the event: those with a link or a personal leader designation
+        team_ids = {row[0] for row in db.session.query(EventLinkModel.eventTeamId).filter(
+            EventLinkModel.eventId == event.id).all()}
+        team_ids |= {row[0] for row in db.session.query(EventTeamLeaderModel.eventTeamId).filter(
+            EventTeamLeaderModel.eventId == event.id).all()}
+        group_ids = {t.otsGroupId for t in EventTeamModel.query.filter(EventTeamModel.id.in_(team_ids)).all()
+                     if t.otsGroupId} if team_ids else set()
+        clash = sorted(a.group.name for a in code.group_associations if a.group_id in group_ids)
+        if clash:
+            return jsonify({'error': 'The registration code carries the OTS group of a team in this event (%s); '
+                                     'players get their team at the event, so choose a code without team groups'
+                                     % ', '.join(clash)}), 400
+    return None
 
 
 # ----------------------------------------------------------------------------
@@ -439,8 +489,15 @@ def create_event():
     if cleanup not in ACCOUNT_CLEANUP_MODES:
         return jsonify({'error': 'accountCleanup must be one of %s' % (ACCOUNT_CLEANUP_MODES,)}), 400
 
-    if player_mode == 'shared' and not data.get('validUntil'):
-        return jsonify({'error': 'validUntil is required when playerAccessMode is shared'}), 400
+    # Every event needs an end time: device accounts and team memberships end with it
+    if not data.get('validUntil'):
+        return jsonify({'error': 'validUntil is required'}), 400
+    lead_hours = data.get('membershipLeadHours', 4)
+    if not _valid_lead_hours(lead_hours):
+        return jsonify({'error': LEAD_HOURS_ERROR}), 400
+    code_error = _registration_code_error(data.get('registrationCodeId'))
+    if code_error:
+        return code_error
     organizer_direction = data.get('organizerDirection', 'OUT')
     if organizer_direction not in LINK_DIRECTIONS:
         return jsonify({'error': 'organizerDirection must be one of %s' % (LINK_DIRECTIONS,)}), 400
@@ -457,6 +514,8 @@ def create_event():
             accountCleanup=cleanup,
             active=data.get('active', True),
             organizerDirection=organizer_direction,
+            membershipLeadHours=lead_hours,
+            registrationCodeId=data.get('registrationCodeId'),
         )
     except ValueError:
         return jsonify({'error': 'Invalid date format'}), 400
@@ -475,16 +534,24 @@ def update_event(event_id):
         return jsonify({'error': 'Event not found'}), 404
     data = request.get_json() or {}
 
-    # Shared mode needs an end time (device accounts expire with the event). Only
-    # checked when mode or end time is being changed, so other edits stay possible.
+    # Every event needs an end time (device accounts and team memberships end with
+    # it). Only checked when mode or end time is being changed, so other edits of
+    # older events without one stay possible.
     if 'playerAccessMode' in data or 'validUntil' in data:
         try:
             new_until = _parse_dt(data['validUntil']) if 'validUntil' in data else event.validUntil
         except ValueError:
             return jsonify({'error': 'Invalid date format'}), 400
-        new_mode = data.get('playerAccessMode', event.playerAccessMode)
-        if new_mode == 'shared' and new_until is None:
-            return jsonify({'error': 'validUntil is required when playerAccessMode is shared'}), 400
+        if new_until is None:
+            return jsonify({'error': 'validUntil is required'}), 400
+    if 'membershipLeadHours' in data and not _valid_lead_hours(data['membershipLeadHours']):
+        return jsonify({'error': LEAD_HOURS_ERROR}), 400
+    # Only checked when it changes, so other edits by someone below the code's level still work
+    code_changed = 'registrationCodeId' in data and data['registrationCodeId'] != event.registrationCodeId
+    if code_changed:
+        code_error = _registration_code_error(data['registrationCodeId'], event)
+        if code_error:
+            return code_error
     if 'organizerDirection' in data and data['organizerDirection'] not in LINK_DIRECTIONS:
         return jsonify({'error': 'organizerDirection must be one of %s' % (LINK_DIRECTIONS,)}), 400
     organizer_id = data.get('organizerTeamId')
@@ -505,12 +572,10 @@ def update_event(event_id):
             event.validFrom = _parse_dt(data['validFrom'])
         if 'validUntil' in data:
             event.validUntil = _parse_dt(data['validUntil'])
-            # Keep open sessions in step with the new end time. When it is cleared
-            # (None) their expiresAt stays as is: the cleanup job never closes a
-            # session without expiresAt, which would orphan the OTS accounts.
-            if event.validUntil is not None:
-                EventSessionModel.query.filter_by(eventId=event.id, closedAt=None).update(
-                    {'expiresAt': event.validUntil}, synchronize_session=False)
+            # Keep open sessions in step with the new end time. validUntil cannot be
+            # cleared (checked above), so they never lose their expiresAt.
+            EventSessionModel.query.filter_by(eventId=event.id, closedAt=None).update(
+                {'expiresAt': event.validUntil}, synchronize_session=False)
         if 'playerAccessMode' in data:
             if data['playerAccessMode'] not in PLAYER_ACCESS_MODES:
                 return jsonify({'error': 'playerAccessMode must be one of %s' % (PLAYER_ACCESS_MODES,)}), 400
@@ -525,6 +590,10 @@ def update_event(event_id):
             event.organizerTeamId = organizer_id
         if 'organizerDirection' in data:
             event.organizerDirection = data['organizerDirection']
+        if 'membershipLeadHours' in data:
+            event.membershipLeadHours = data['membershipLeadHours']
+        if code_changed:
+            event.registrationCodeId = data['registrationCodeId']
     except ValueError:
         return jsonify({'error': 'Invalid date format'}), 400
 
@@ -547,6 +616,9 @@ def delete_event(event_id):
     # Open sessions are the cleanup ledger for OTS accounts/profiles: keep them.
     if EventSessionModel.query.filter_by(eventId=event_id, closedAt=None).count():
         return jsonify({'error': 'Event has open sessions; end the event first (set its end time to now or earlier), wait for the session cleanup to run, then delete it'}), 409
+    # The grants record which OTS group memberships the event added; they go when those are removed
+    if EventGroupGrantModel.query.filter_by(eventId=event_id).count():
+        return jsonify({'error': 'Event still has OTS group memberships of its members; end the event first (set its end time to now or earlier), wait for the membership cleanup to run, then delete it'}), 409
     # FKs do not cascade: remove children explicitly, in one transaction.
     _delete_closed_sessions(eventId=event_id)
     _detach_sessions_from_links(EventLinkModel.eventId == event_id)

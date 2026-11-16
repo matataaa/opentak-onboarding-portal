@@ -2235,6 +2235,13 @@ class EventModel(db.Model):
     organizerTeamId = Column(Integer, ForeignKey('event_teams.id', name='fk_events_organizerTeamId_event_teams'),
                              nullable=True)
     organizerDirection = Column(String(4), nullable=False, default='OUT', server_default='OUT')  # BOTH | IN | OUT
+    # Members are put in their team groups from this many hours before validFrom (0..168)
+    membershipLeadHours = Column(Integer, nullable=False, default=4, server_default='4')
+    # Event-level onboarding code players register with; carries no team group
+    registrationCodeId = Column(Integer, ForeignKey('onboardingcodes.id', name='fk_events_registrationCodeId_onboardingcodes'),
+                                nullable=True)
+
+    registrationCode = relationship("OnboardingCodeModel")
 
 
 class EventLinkModel(db.Model):
@@ -2268,7 +2275,8 @@ class EventSessionModel(db.Model):
 
     id = Column(Integer, primary_key=True)
     eventId = Column(Integer, ForeignKey('events.id'), nullable=False)
-    eventTeamId = Column(Integer, ForeignKey('event_teams.id'), nullable=False)
+    # NULL = an individual player registered for the event but not in a team yet
+    eventTeamId = Column(Integer, ForeignKey('event_teams.id'), nullable=True)
     otsUsername = Column(String(200), nullable=True)
     mode = Column(String(20), nullable=True)                      # device | shared (legacy) | individual
     createdAt = Column(DateTime, default=datetime.datetime.utcnow)
@@ -2349,3 +2357,26 @@ class EventTeamLeaderModel(db.Model):
     event = relationship("EventModel")
     team = relationship("EventTeamModel")
     user = relationship("UserModel")
+
+
+class EventGroupGrantModel(db.Model):
+    """An OTS group membership (one direction) an event gave a user.
+
+    addedInOts False = the user already had it when the event wanted it: the event
+    never removes it. userId has no FK, like event_leader_sessions.userId.
+    """
+    __tablename__ = 'event_group_grants'
+    __table_args__ = (
+        UniqueConstraint('eventId', 'userId', 'groupName', 'direction',
+                         name='uq_event_group_grants_event_user_group_dir'),
+    )
+
+    id = Column(Integer, primary_key=True)
+    eventId = Column(Integer, ForeignKey('events.id'), nullable=False)
+    userId = Column(Integer, nullable=False, index=True)
+    groupName = Column(String(255), nullable=False)
+    direction = Column(String(3), nullable=False)  # IN | OUT
+    addedInOts = Column(Boolean, nullable=False)
+    createdAt = Column(DateTime, default=datetime.datetime.utcnow)
+
+    event = relationship("EventModel")

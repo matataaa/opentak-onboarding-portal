@@ -6,7 +6,7 @@ CRUD operations for onboarding code management
 from flask import request, jsonify
 from flask_jwt_extended import jwt_required, get_jwt
 from app.api_v1 import api_v1
-from app.models import OnboardingCodeModel, UserModel, UserRoleModel, OTSGroupModel, GroupOnboardingCodeAssociation, db
+from app.models import OnboardingCodeModel, UserModel, UserRoleModel, OTSGroupModel, GroupOnboardingCodeAssociation, EventModel, db
 from app.pagination import search_and_paginate
 from app.rbac import (APPROVER_BEYOND_ACTOR_ERROR, CODE_BEYOND_ACTOR_ERROR, ROLE_BEYOND_ACTOR_ERROR, deny_beyond_actor,
                       drop_fields_without_permission, has_privileged_role, holder_beyond_actor, ignored_fields_body,
@@ -384,6 +384,10 @@ def delete_onboarding_code(code_id):
     denied = _above_level_denied(code)
     if denied:
         return denied
+    events = EventModel.query.filter_by(registrationCodeId=code_id).order_by(EventModel.name).all()
+    if events:
+        return jsonify({'error': 'Onboarding code is the registration code of event(s) %s; choose another code for those events first'
+                                 % ', '.join(e.name for e in events)}), 409
 
     try:
         OnboardingCodeModel.delete_onboarding_code_by_id(code_id)
