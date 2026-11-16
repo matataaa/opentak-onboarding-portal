@@ -2553,14 +2553,27 @@ def reconcile_event_memberships():
 
 
 # ----------------------------------------------------------------------------
-# Local group sides next to event grants (login mirror)
+# Admin group changes next to event grants (groups API, user edit, login mirror)
 # ----------------------------------------------------------------------------
+# Local group rows are the permanent memberships an admin gave; event grants are
+# the event's. An admin change never removes in OTS a side a grant still wants
+# (the event keeps it until it ends), stores locally only the sides the admin
+# asked for, and hands a side the admin drops but a grant recorded as already
+# held (addedInOts False) to the event, which removes it when it ends.
 def local_group_sides(user_id):
     """{group name: {IN, OUT}} of a user's local (permanent) group memberships."""
     sides = {}
     for assoc in GroupUserAssociation.query.filter_by(user_id=user_id).all():
         if assoc.group:
             sides.setdefault(assoc.group.name, set()).update(_direction_sides(assoc.direction))
+    return sides
+
+
+def event_wanted_sides(user_id):
+    """{group name: {IN, OUT}} every current grant of the user wants."""
+    sides = {}
+    for grant in EventGroupGrantModel.query.filter_by(userId=user_id).all():
+        sides.setdefault(grant.groupName, set()).add(grant.direction)
     return sides
 
 
@@ -2571,6 +2584,16 @@ def event_only_sides(user_id, local_sides):
         if grant.direction not in local_sides.get(grant.groupName, set()):
             sides.setdefault(grant.groupName, set()).add(grant.direction)
     return sides
+
+
+def hand_dropped_sides_to_events(user_id, dropped):
+    """The admin drops these (group name, side) pairs: grants that recorded them as
+    already held now own them, so the event removes them when it ends (caller commits)."""
+    if not dropped:
+        return
+    for grant in EventGroupGrantModel.query.filter_by(userId=user_id, addedInOts=False).all():
+        if (grant.groupName, grant.direction) in dropped:
+            grant.addedInOts = True
 
 
 def _read_eud_index(usernames):

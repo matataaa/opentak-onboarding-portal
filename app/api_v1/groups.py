@@ -66,13 +66,14 @@ def _set_local_direction(group, user, dirs):
     db.session.commit()
 
 
-def _save_local_direction(client, group, user, ots_name, old_dirs, new_dirs):
-    """Save the local membership after OTS moved ots_name from old_dirs to new_dirs.
+def _save_local_direction(client, group, user, ots_name, old_dirs, new_dirs, local_dirs=None):
+    """Save the local membership (local_dirs, default new_dirs) after OTS moved ots_name from
+    old_dirs to new_dirs. Pending changes in the session (event grants) are committed with it.
 
     Returns None, or a 500 response after putting OTS back to old_dirs when the save failed.
     """
     try:
-        _set_local_direction(group, user, new_dirs)
+        _set_local_direction(group, user, new_dirs if local_dirs is None else local_dirs)
         return None
     except Exception:
         db.session.rollback()
@@ -386,23 +387,32 @@ def add_group_member(group_id):
             current_app.logger.error(f"Could not read the members of OTS group '{group.name}': {e}")
             return _group_failure([group.name], False, 'nothing was changed')
 
+        # Sides an event grant wants stay in OTS until the event ends; locally only what was asked
+        ots_dirs = new_dirs
+        if user:
+            from app.api_v1.events import event_wanted_sides, hand_dropped_sides_to_events
+            ots_dirs = new_dirs | (old_dirs & event_wanted_sides(user.id).get(group.name, set()))
+
         # Add the new directions and remove the ones no longer wanted, all or nothing
         failed, unreverted = apply_group_memberships(
-            otsClient, ots_name, {(group.name, d) for d in old_dirs}, {(group.name, d) for d in new_dirs})
+            otsClient, ots_name, {(group.name, d) for d in old_dirs}, {(group.name, d) for d in ots_dirs})
         if failed:
             db.session.rollback()
             return _group_failure(failed, bool(unreverted), 'nothing was changed')
 
         # Track locally
         if user:
-            error = _save_local_direction(otsClient, group, user, ots_name, old_dirs, new_dirs)
+            hand_dropped_sides_to_events(user.id, {(group.name, d) for d in old_dirs - new_dirs})
+            error = _save_local_direction(otsClient, group, user, ots_name, old_dirs, ots_dirs, new_dirs)
             if error:
                 return error
 
         current_app.logger.info(f"Set user {username} in group '{group.name}' direction={direction}")
 
         return jsonify({
-            'message': f'Added {username} to group {group.name} ({direction})'
+            'message': f'Added {username} to group {group.name} ({direction})',
+            # Sides the change would have removed but an event still needs (removed when it ends)
+            'keptForEvent': sorted((old_dirs - new_dirs) & ots_dirs),
         }), 200
 
     except Exception:
@@ -435,7 +445,14 @@ def remove_group_member(group_id, username):
         except Exception as e:
             current_app.logger.error(f"Could not read the members of OTS group '{group.name}': {e}")
             return _group_failure([group.name], False, 'nothing was changed')
-        target = ots_dirs - removed
+        target = local_target = ots_dirs - removed
+        if user:
+            # Sides only an event added are not the user's to keep locally; sides an event
+            # grant wants stay in OTS until the event ends
+            from app.api_v1.events import (event_only_sides, event_wanted_sides, hand_dropped_sides_to_events,
+                                           local_group_sides)
+            local_target = target - event_only_sides(user.id, local_group_sides(user.id)).get(group.name, set())
+            target = local_target | (ots_dirs & event_wanted_sides(user.id).get(group.name, set()))
         failed, unreverted = apply_group_memberships(otsClient, ots_name, {(group.name, d) for d in ots_dirs},
                                                      {(group.name, d) for d in target})
         if failed:
@@ -444,14 +461,17 @@ def remove_group_member(group_id, username):
 
         # Update local tracking
         if user:
-            error = _save_local_direction(otsClient, group, user, ots_name, ots_dirs, target)
+            hand_dropped_sides_to_events(user.id, {(group.name, d) for d in ots_dirs & removed})
+            error = _save_local_direction(otsClient, group, user, ots_name, ots_dirs, target, local_target)
             if error:
                 return error
 
         current_app.logger.info(f"Removed user {username} from group '{group.name}' direction={direction}")
 
         return jsonify({
-            'message': f'Removed {username} from group {group.name} ({direction})'
+            'message': f'Removed {username} from group {group.name} ({direction})',
+            # Sides the change would have removed but an event still needs (removed when it ends)
+            'keptForEvent': sorted(ots_dirs & removed & target),
         }), 200
 
     except Exception:
