@@ -13,7 +13,7 @@ from app import jobs
 from app.api_v1 import events as events_mod
 from app.api_v1 import users as users_mod
 from app.extensions import scheduler
-from app.models import (EventLeaderSessionModel, EventLinkModel, EventSessionModel, EventTeamLeaderModel,
+from app.models import (EventGroupGrantModel, EventLeaderSessionModel, EventLinkModel, EventSessionModel, EventTeamLeaderModel,
                         EventTeamModel, SystemSettingsModel, UserModel)
 from tests.test_event_device_accounts import _clean, _team_link  # noqa: F401
 from tests.test_event_device_moves import API, _account, admin, ots, reader, world  # noqa: F401
@@ -29,8 +29,10 @@ def _bearer(user, **kwargs):
 
 
 @pytest.fixture
-def pw(db, world):
-    """World plus a normal portal user (callsign ANNA) and an anchor account on team A."""
+def pw(db, world, ots):
+    """World plus a normal portal user (callsign ANNA) and an anchor account on team A.
+
+    With a fake OTS: inside the event window a designation also gives the team group."""
     user = _user(db, 'personalanna')
     user.callsign = 'ANNA'
     anchor = _user(db, 'anchorleadera')
@@ -40,6 +42,7 @@ def pw(db, world):
     # Designations reference teams/events/users: drop them before the shared cleanup
     db.session.rollback()
     EventTeamLeaderModel.query.delete()
+    EventGroupGrantModel.query.delete()
     db.session.commit()
 
 
@@ -410,7 +413,12 @@ def test_event_and_team_delete_with_designations(client, db, pw, admin):
     assert _designate(client, admin, w, w['b']).status_code == 201
     assert client.delete('%s/teams/%d' % (API, w['b'].id), headers=admin).status_code == 200
     assert EventTeamLeaderModel.query.count() == 0
-    assert _designate(client, admin, w, w['a']).status_code == 201
+    r = _designate(client, admin, w, w['a'])
+    assert r.status_code == 201
+    # an open event's leader holds its team group: the event cannot go before that is removed
+    assert client.delete('%s/%d' % (API, w['eid']), headers=admin).status_code == 409
+    r = client.delete('%s/%d/team-leaders/%d' % (API, w['eid'], r.get_json()['id']), headers=admin)
+    assert r.get_json()['groupsPending'] is False
     assert client.delete('%s/%d' % (API, w['eid']), headers=admin).status_code == 200
     assert EventTeamLeaderModel.query.count() == 0 and EventLeaderSessionModel.query.count() == 0
 

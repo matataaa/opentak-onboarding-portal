@@ -636,9 +636,10 @@ def delete_user(user_id):
     username = user.username
 
     try:
-        # Personal event leader designations reference the user (committed with the delete)
-        from app.api_v1.events import remove_user_leader_designations
+        # Personal event leader designations and event memberships reference the user (committed with the delete)
+        from app.api_v1.events import remove_user_event_memberships, remove_user_leader_designations
         remove_user_leader_designations(user_id, int(get_jwt_identity()))
+        remove_user_event_memberships(user)
         UserModel.clear_references(user_id)
         db.session.delete(user)
         db.session.flush()

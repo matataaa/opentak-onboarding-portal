@@ -40,8 +40,9 @@ def remove_expired_accounts():
                 # Flush first so a local delete that cannot succeed (FK constraints) is
                 # found before OTS is touched; then OTS, then commit. A failure keeps
                 # the user and is retried next night.
-                from app.api_v1.events import remove_user_leader_designations
+                from app.api_v1.events import remove_user_event_memberships, remove_user_leader_designations
                 remove_user_leader_designations(user.id)
+                remove_user_event_memberships(user)
                 UserModel.clear_references(user.id)
                 db.session.delete(user)
                 db.session.flush()
@@ -289,8 +290,9 @@ def close_expired_event_sessions():
     only the session is closed. Leader accounts are persistent shared logins,
     not EventSessions, so they are untouched here.
     Afterwards the per-event parked OTS group is removed for events that have no
-    open device session left (best-effort), and open device accounts whose live
-    group change failed are re-provisioned (reconcile_device_sessions).
+    open device session left (best-effort), open device accounts whose live
+    group change failed are re-provisioned (reconcile_device_sessions), and the
+    event memberships of portal accounts are reconciled (reconcile_event_memberships).
     """
     print('Closing expired event sessions...')
     with scheduler.app.app_context():
@@ -348,4 +350,17 @@ def close_expired_event_sessions():
             db.session.rollback()
             print(f"Event device group reconcile failed: {e}")
             current_app.logger.exception("Event device group reconcile failed")
+
+        # Event memberships of personal leaders and individual players: on inside the
+        # event's membership window, off after it; failures are retried next run
+        try:
+            from app.api_v1.events import reconcile_event_memberships  # lazy: avoids a circular import
+            changed, failed = reconcile_event_memberships()
+            if changed or failed:
+                current_app.logger.info(
+                    f"Event membership reconcile: {changed} users updated, {failed} failed (retried next run)")
+        except Exception as e:
+            db.session.rollback()
+            print(f"Event membership reconcile failed: {e}")
+            current_app.logger.exception("Event membership reconcile failed")
     return

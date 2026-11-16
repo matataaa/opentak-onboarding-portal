@@ -24,7 +24,7 @@ from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 
 from app.api_v1 import api_v1
-from app.models import db, EventTeamModel, EventModel, EventLinkModel, EventSessionModel, EventLeaderSessionModel, EventTeamLeaderModel, EventGroupGrantModel, OTSGroupModel, UserModel, OnboardingCodeModel, SystemSettingsModel
+from app.models import db, EventTeamModel, EventModel, EventLinkModel, EventSessionModel, EventLeaderSessionModel, EventTeamLeaderModel, EventGroupGrantModel, GroupUserAssociation, OTSGroupModel, UserModel, OnboardingCodeModel, SystemSettingsModel
 from app.ots import apply_group_memberships, otsClient, new_password_error
 from app.exceptions import BadRequestError
 from app.rbac import (CODE_BEYOND_ACTOR_ERROR, drop_fields_without_permission, has_privileged_role, holder_beyond_actor,
@@ -343,6 +343,9 @@ def update_event_team(team_id):
         unique = {s.id: s for s in sessions}
         body['reprovisioned'], body['reprovisionFailed'] = _reprovision_sessions(
             [unique[i] for i in sorted(unique)])
+        # Leaders and players of the team (and the organizers of its events) follow its group
+        body.update(_membership_body(_event_member_ids({row[0] for row in db.session.query(
+            EventLinkModel.eventId).filter_by(eventTeamId=team.id).all()})))
     return jsonify({**body, **ignored_fields_body(ignored)}), 200
 
 
@@ -393,6 +396,9 @@ def delete_event_team(team_id):
     if EventModel.query.filter_by(organizerTeamId=team_id).count():
         return jsonify({'error': 'Team is the organizer (HQ) team of an event; choose another organizer team for that event first'}), 409
     organized = _organized_events_of_team(team_id)
+    # Before its links and designations go: whose event memberships the team affects
+    members = _event_member_ids({row[0] for row in db.session.query(EventLinkModel.eventId).filter_by(
+        eventTeamId=team_id).all()})
     # FKs do not cascade: remove children explicitly, in one transaction.
     _delete_closed_sessions(eventTeamId=team_id)
     _detach_sessions_from_links(EventLinkModel.eventTeamId == team_id)
@@ -405,6 +411,7 @@ def delete_event_team(team_id):
     if organized:
         # The team left those events: their organizer devices lose its group
         body['reprovisioned'], body['reprovisionFailed'] = _reprovision_organizers(organized)
+    body.update(_membership_body(members))
     return jsonify(body), 200
 
 
@@ -525,6 +532,11 @@ def create_event():
     return jsonify(_event_to_dict(event)), 201
 
 
+# Event fields that change who holds which event memberships
+MEMBERSHIP_EVENT_FIELDS = frozenset(('validFrom', 'validUntil', 'active', 'membershipLeadHours',
+                                     'organizerTeamId', 'organizerDirection'))
+
+
 @api_v1.route('/events/<int:event_id>', methods=['PUT'])
 @jwt_required()
 @require_permission('events.edit')
@@ -603,6 +615,9 @@ def update_event(event_id):
         # Live for the open device accounts of the old and new organizer team;
         # saving the same values again retries the ones that failed before.
         body['reprovisioned'], body['reprovisionFailed'] = _reprovision_organizers([event])
+    if MEMBERSHIP_EVENT_FIELDS & set(data):
+        # The membership window or the organizer pairs may have changed (saving again retries)
+        body.update(_membership_body(_event_member_ids([event.id])))
     return jsonify(body), 200
 
 
@@ -696,6 +711,8 @@ def create_event_link(event_id):
     if event.organizerTeamId:
         # A team new to the event: the organizer (HQ) devices get its group
         body['reprovisioned'], body['reprovisionFailed'] = _reprovision_organizers([event])
+    # A team new to the event: its leaders, players and the organizer's leaders/players follow
+    body.update(_membership_body(_event_member_ids([event.id])))
     return jsonify(body), 201
 
 
@@ -721,7 +738,11 @@ def revoke_event_link(link_id):
     # The new version already ends them; record it in the leader session ledger
     _revoke_link_leader_sessions(link.id)
     db.session.commit()
-    return jsonify(_link_to_dict(link, raw_token=raw)), 200
+    body = _link_to_dict(link, raw_token=raw)
+    # Personal leaders bound through this link lose its team group (best effort, the job retries)
+    bound = {row[0] for row in db.session.query(EventTeamLeaderModel.userId).filter_by(
+        eventLinkId=link.id, source='link').all()}
+    return jsonify({**body, **_groups_pending_body(bound)}), 200
 
 
 def _revoke_link_leader_sessions(link_id):
@@ -780,6 +801,8 @@ def update_event_link(link_id):
     body = _link_to_dict(link)
     body['reprovisioned'], body['reprovisionFailed'] = _reprovision_sessions(
         _reprovision_query(eventLinkId=link.id).all())
+    # Personal leaders and individual players take the direction of their team's link
+    body.update(_membership_body(_event_member_ids([link.eventId])))
     return jsonify(body), 200
 
 
@@ -798,12 +821,14 @@ def delete_event_link(link_id):
     EventSessionModel.query.filter_by(eventLinkId=link.id).update(
         {'eventLinkId': None}, synchronize_session=False)
     _revoke_link_leader_sessions(link.id)
+    event_id = link.eventId
     db.session.delete(link)
     db.session.commit()
     body = {'message': 'Link deleted'}
     if event and event.organizerTeamId:
         # If that was the team's last link it left the event: the organizer devices lose its group
         body['reprovisioned'], body['reprovisionFailed'] = _reprovision_organizers([event])
+    body.update(_membership_body(_event_member_ids([event_id])))
     return jsonify(body), 200
 
 
@@ -889,8 +914,9 @@ def revoke_event_leader_session(event_id, session_id):
     db.session.commit()
     current_app.logger.info('Event leader session revoked: actor=%s event=%s%s',
                             get_jwt_identity(), event_id, _leader_log(row))
+    pending = _groups_pending_body({row.userId} if row.userId is not None else set())
     count = EventSessionModel.query.filter_by(leaderSessionId=row.id, closedAt=None).count()
-    return jsonify(_leader_session_to_dict(row, count)), 200
+    return jsonify({**_leader_session_to_dict(row, count), **pending}), 200
 
 
 # ----------------------------------------------------------------------------
@@ -901,11 +927,12 @@ def _event_has_team(event_id, team_id):
     return db.session.query(EventLinkModel.id).filter_by(eventId=event_id, eventTeamId=team_id).first() is not None
 
 
-def _designation_valid(designation, event=None):
+def _designation_valid(designation, event=None, window_open=None):
     """True while a personal leader designation gives access to the team's leader page.
 
     The single rule for personal leaders: events enabled, the event active and
-    open, the team taking part in it (a link in the event) and, for source
+    open (window_open, default the join window; the event memberships pass
+    _membership_window_open), the team taking part in it (a link in the event) and, for source
     'link', the leader link it was bound through still a leader link of that
     event and team with the same version and nonce, so regenerating or deleting
     the link ends it. The user must exist, not be expired and not be a shared
@@ -918,7 +945,8 @@ def _designation_valid(designation, event=None):
         return False
     if event is None or event.id != designation.eventId:
         event = EventModel.query.get(designation.eventId)
-    if not event or _event_window_error(event) or not _event_has_team(designation.eventId, designation.eventTeamId):
+    if (not event or not (window_open or _event_window_open)(event)
+            or not _event_has_team(designation.eventId, designation.eventTeamId)):
         return False
     if designation.source == 'admin':
         return True
@@ -1040,6 +1068,9 @@ def list_event_team_leaders(event_id):
 
 
 TEAM_LEADER_CANDIDATES_MAX = 20
+# Users created through OIDC have no OTS account until they set a password (has_password False)
+NO_OTS_ACCOUNT_ERROR = 'This user has no OpenTAK Server account yet (no password set), so cannot be a team leader'
+NO_OWN_OTS_ACCOUNT_ERROR = 'Set a password first: your account has no OpenTAK Server account yet, so you cannot be a team leader'
 
 
 @api_v1.route('/events/<int:event_id>/team-leader-candidates', methods=['GET'])
@@ -1090,24 +1121,35 @@ def create_event_team_leader_designation(event_id):
         return jsonify({'error': 'Unknown userId'}), 400
     if _user_expired(user):
         return jsonify({'error': 'This user account has expired'}), 400
+    if user.has_password is False:
+        return jsonify({'error': NO_OTS_ACCOUNT_ERROR, 'code': 'no_ots_account'}), 400
     if _is_anchor_account(user.id):
         return jsonify({'error': 'This is the shared leader account of a team; choose a personal account'}), 400
     if EventTeamLeaderModel.query.filter_by(eventId=event_id, eventTeamId=team_id, userId=user_id).first():
         return jsonify({'error': 'This user is already a leader of this team in this event'}), 409
 
-    designation = EventTeamLeaderModel(eventId=event_id, eventTeamId=team_id, userId=user_id,
-                                       source='admin', createdBy=_actor_id())
-    try:
+    username = user.username
+
+    def stage():
+        designation = EventTeamLeaderModel(eventId=event_id, eventTeamId=team_id, userId=user_id,
+                                           source='admin', createdBy=_actor_id())
         db.session.add(designation)
         db.session.flush()
         _ensure_account_leader_session(designation)
-        db.session.commit()
+        db.session.flush()
+        return designation
+
+    # Inside the event's membership window the leader gets the team group at once
+    try:
+        designation, error = _commit_with_memberships(user_id, stage)
     except IntegrityError:
         db.session.rollback()
         return jsonify({'error': 'This user is already a leader of this team in this event'}), 409
+    if error:
+        return error
     current_app.logger.info('Event team leader designated: actor=%s event=%s team=%s user=%s',
-                            get_jwt_identity(), event_id, team_id, user.username)
-    return jsonify(_designation_to_dict(designation, event)), 201
+                            get_jwt_identity(), event_id, team_id, username)
+    return jsonify(_designation_to_dict(designation, EventModel.query.get(event_id))), 201
 
 
 @api_v1.route('/events/<int:event_id>/team-leaders/<int:designation_id>', methods=['DELETE'])
@@ -1123,7 +1165,8 @@ def delete_event_team_leader_designation(event_id, designation_id):
     db.session.commit()
     current_app.logger.info('Event team leader removed: actor=%s event=%s team=%s user=%s',
                             get_jwt_identity(), event_id, team_id, user_id)
-    return jsonify({'message': 'Team leader removed'}), 200
+    # Access ended above even if OTS is down; the event job retries the group removal
+    return jsonify({'message': 'Team leader removed', **_groups_pending_body({user_id})}), 200
 
 
 # ----------------------------------------------------------------------------
@@ -1139,6 +1182,10 @@ def _event_window_error(event):
     if event.validUntil and now > event.validUntil:
         return jsonify({'error': 'This event has ended'}), 403
     return None
+
+
+def _event_window_open(event):
+    return _event_window_error(event) is None
 
 
 @api_v1.route('/events/join/<token>', methods=['POST'])
@@ -1484,30 +1531,43 @@ def _bind_leader_account(event, team, link, user):
         return jsonify({'error': 'Your account has expired; ask an organiser to renew it'}), 403
     if get_jwt().get('impersonated_by'):
         return jsonify({'error': 'Not while impersonating a user; designate team leaders in the admin team leaders screen instead'}), 403
+    if user.has_password is False:
+        return jsonify({'error': NO_OWN_OTS_ACCOUNT_ERROR, 'code': 'no_ots_account'}), 400
     if _throttle_hit(('leader-join', link.id), LEADER_JOIN_THROTTLE_MAX):
         current_app.logger.warning('Leader join throttle hit for link %s', link.id)
         return jsonify({'error': 'Too many leader joins on this link, try again in a minute'}), 429
-    if not link.tokenNonce:
-        # Legacy link, as in _join_as_leader: give it a nonce to bind to
-        link.tokenNonce = secrets.token_urlsafe(16)
-    designation = EventTeamLeaderModel.query.filter_by(
-        eventId=event.id, eventTeamId=team.id, userId=user.id).first()
-    if designation is None:
-        designation = EventTeamLeaderModel(eventId=event.id, eventTeamId=team.id, userId=user.id,
-                                           source='link', createdBy=user.id)
-        db.session.add(designation)
-    if designation.source == 'link':
-        designation.eventLinkId = link.id
-        designation.linkVersion = link.tokenVersion
-        designation.linkNonce = link.tokenNonce
-    try:
+    event_id, team_id, link_id, user_id, username = event.id, team.id, link.id, user.id, user.username
+
+    def stage():
+        bound_link = EventLinkModel.query.get(link_id)
+        if not bound_link.tokenNonce:
+            # Legacy link, as in _join_as_leader: give it a nonce to bind to
+            bound_link.tokenNonce = secrets.token_urlsafe(16)
+        designation = EventTeamLeaderModel.query.filter_by(
+            eventId=event_id, eventTeamId=team_id, userId=user_id).first()
+        if designation is None:
+            designation = EventTeamLeaderModel(eventId=event_id, eventTeamId=team_id, userId=user_id,
+                                               source='link', createdBy=user_id)
+            db.session.add(designation)
+        if designation.source == 'link':
+            designation.eventLinkId = bound_link.id
+            designation.linkVersion = bound_link.tokenVersion
+            designation.linkNonce = bound_link.tokenNonce
         _ensure_account_leader_session(designation)
-        db.session.commit()
+        db.session.flush()
+        return designation
+
+    # The leader gets the team group at once (the join window is inside the membership window)
+    try:
+        designation, error = _commit_with_memberships(user_id, stage)
     except IntegrityError:
         db.session.rollback()
         return jsonify({'error': 'Could not register you as team leader, try again'}), 409
+    if error:
+        return error
+    event, team = EventModel.query.get(event_id), EventTeamModel.query.get(team_id)
     current_app.logger.info('Event leader account bound: team %s event %s user=%s source=%s%s',
-                            team.id, event.id, user.username, designation.source, _impersonator_log())
+                            team.id, event.id, username, designation.source, _impersonator_log())
     return jsonify({
         'role': 'leader',
         'mode': 'leader-account',
@@ -1941,7 +2001,12 @@ def _group_memberships(group, event_id, direction='BOTH', organizer=frozenset())
     nowhere else goes to a parked sink group (nobody has IN on evt<E>_parked,
     nobody has OUT on evt<E>_parked_in), so it never falls back to __ANON__.
     """
-    pairs = {(group.name, side) for side in _direction_sides(direction)} | set(organizer)
+    return _fill_parked_sides({(group.name, side) for side in _direction_sides(direction)} | set(organizer), event_id)
+
+
+def _fill_parked_sides(pairs, event_id):
+    """pairs plus the event's parked group for a side (IN or OUT) they lack (never __ANON__)."""
+    pairs = set(pairs)
     if not any(side == 'IN' for _, side in pairs):
         pairs.add((_parked_in_group_name(event_id), 'IN'))
     if not any(side == 'OUT' for _, side in pairs):
@@ -1982,13 +2047,23 @@ def _ensure_parked_groups(event_id):
     return _parked_memberships(event_id)
 
 
+# Events whose parked groups still have to be deleted in OTS (a failed delete, or
+# grants dropped where no cleanup could run); retried by the event job. In-process
+# only, like the device throttle: lost on restart.
+_parked_cleanup_pending = set()
+
+
 def cleanup_parked_group(event_id):
-    """Delete the event's parked OTS groups once no open device session is left (best-effort)."""
-    if EventSessionModel.query.filter_by(eventId=event_id, mode='device', closedAt=None).count():
+    """Delete the event's parked OTS groups once no open device session and no event
+    membership (grant) uses them (best-effort; a failed delete is retried by the event job)."""
+    names = (_parked_group_name(event_id), _parked_in_group_name(event_id))
+    if (EventSessionModel.query.filter_by(eventId=event_id, mode='device', closedAt=None).count()
+            or EventGroupGrantModel.query.filter(EventGroupGrantModel.groupName.in_(names)).count()):
+        _parked_cleanup_pending.discard(event_id)  # whatever ends those calls this again
         return False
     from app.api_v1.groups import _ots_status_code
-    deleted = False
-    for name in (_parked_group_name(event_id), _parked_in_group_name(event_id)):
+    deleted, failed = False, False
+    for name in names:
         try:
             otsClient.delete_group(name)
             current_app.logger.info("Deleted parked group '%s' from OTS", name)
@@ -1996,7 +2071,12 @@ def cleanup_parked_group(event_id):
         except Exception as e:
             if _ots_status_code(e) == 404:
                 continue  # never created, or already gone
+            failed = True
             current_app.logger.warning("Could not delete parked group '%s' from OTS: %s", name, e)
+    if failed:
+        _parked_cleanup_pending.add(event_id)
+    else:
+        _parked_cleanup_pending.discard(event_id)
     return deleted
 
 
@@ -2038,6 +2118,11 @@ def _reprovision_sessions(sessions):
     prepared = set()
     for session in sessions:
         username = session.otsUsername
+        if session.team is None:
+            # Only individual sessions are team-less, and they are never device accounts
+            failed += 1
+            current_app.logger.error('Event session %s has no team; not re-provisioning %s', session.id, username)
+            continue
         direction = _session_direction(session)
         source = session_group_memberships(session)
         target, organizer = _desired_memberships(session, session.team, direction)
@@ -2079,10 +2164,413 @@ def reconcile_device_sessions():
     """
     pending = []
     for session in _reprovision_query().all():
+        if session.team is None:
+            continue
         target, _organizer = _desired_memberships(session, session.team, _session_direction(session))
         if target is not None and target != session_group_memberships(session):
             pending.append(session)
     return _reprovision_sessions(pending)
+
+
+# ----------------------------------------------------------------------------
+# Event memberships of portal accounts (personal leaders, individual players)
+# ----------------------------------------------------------------------------
+# A personal leader (valid designation) or an individual player (open session)
+# holds their team's OTS group only inside the event's membership window: from
+# membershipLeadHours before validFrom until validUntil. event_group_grants holds
+# per event the (group, direction) pairs the event wants for the user, and whether
+# the event added them in OTS (addedInOts) or the user already had them. Only
+# added pairs are removed, and only once no event wants them any more and no local
+# membership (e.g. one an admin added) covers them. Like a device, a member always
+# holds an IN and an OUT membership: a side the team does not give goes to the
+# event's parked groups, never to __ANON__.
+MEMBERSHIP_OTS_ERROR = 'Could not update the OpenTAK Server groups; nothing was changed'
+MEMBERSHIP_OTS_DIFFER_ERROR = ('Could not update the OpenTAK Server groups, and the partial change could not be '
+                               'put back; check them in OpenTAK Server')
+MEMBERSHIP_SAVE_ERROR = 'Could not save the change; nothing was changed'
+MEMBERSHIP_SAVE_DIFFER_ERROR = ('Could not save the change, and the OpenTAK Server groups could not be put back; '
+                                'check them in OpenTAK Server')
+
+
+class EventMembershipError(Exception):
+    """OTS could not be read or changed for a user's event memberships; the session is untouched.
+
+    ots_may_differ: reverting a failed OTS change failed too.
+    """
+
+    def __init__(self, message, ots_may_differ=False):
+        super().__init__(message)
+        self.ots_may_differ = ots_may_differ
+
+
+class MembershipChange:
+    """What apply_user_event_memberships did: the OTS move of username from source to
+    target (addedInOts pairs), and the events whose parked-group grants it dropped."""
+
+    def __init__(self, username, source, target, parked_events):
+        self.username, self.source, self.target, self.parked_events = username, source, target, parked_events
+
+
+def _membership_window_open(event, now=None):
+    """True while event memberships apply: events enabled, the event active, and now
+    within membershipLeadHours before validFrom .. validUntil (an open end stays open)."""
+    if not event or not event.active or not SystemSettingsModel.get_setting('events_enabled', False):
+        return False
+    now = now or datetime.now()
+    if event.validFrom and now < event.validFrom - timedelta(hours=event.membershipLeadHours or 0):
+        return False
+    return not (event.validUntil and now > event.validUntil)
+
+
+def _link_direction(event_id, team_id, role):
+    """Direction of the team's link for role in the event; BOTH without one."""
+    link = EventLinkModel.query.filter_by(eventId=event_id, eventTeamId=team_id, role=role).first()
+    return link.direction if link and link.direction in LINK_DIRECTIONS else 'BOTH'
+
+
+def _individual_sessions_query(usernames=None):
+    query = EventSessionModel.query.filter(EventSessionModel.mode == 'individual',
+                                           EventSessionModel.closedAt.is_(None))
+    if usernames is not None:
+        query = query.filter(db.func.lower(EventSessionModel.otsUsername).in_([u.lower() for u in usernames]))
+    return query
+
+
+def _desired_event_pairs(user):
+    """{event id: {(group name, IN|OUT)}} the user should hold now through events.
+
+    Per event with an open membership window: a valid personal leader designation
+    gives the team group in the direction of the team's leader link (BOTH without
+    one), plus the organizer (HQ) pairs for the organizer team; otherwise an open
+    individual session in a team of the event (not parked, team with a usable
+    group) gives the group in the player link's direction, plus organizer pairs.
+    Missing sides go to the parked groups, so a team-less or parked player holds both.
+    An expired account, or one without an OTS account yet (has_password False),
+    gets nothing.
+    """
+    if user.has_password is False:
+        return {}
+    now = datetime.now()
+    options = {}
+
+    def window(event):
+        return _membership_window_open(event, now)
+
+    def team_pairs(event, team, role):
+        if event.id not in options:
+            options[event.id] = {t.id for t in _event_team_options(event)}
+        if not team or team.id not in options[event.id]:
+            return set()
+        pairs = {(team.otsGroup.name, side) for side in _direction_sides(_link_direction(event.id, team.id, role))}
+        return pairs | _organizer_memberships(event, team)
+
+    wanted = {}
+    for d in EventTeamLeaderModel.query.filter_by(userId=user.id).order_by(EventTeamLeaderModel.id).all():
+        if _designation_valid(d, window_open=window):
+            wanted.setdefault(d.eventId, set()).update(team_pairs(d.event, d.team, 'leader'))
+    leader_events = set(wanted)
+    players = [] if _user_expired(user) else _individual_sessions_query([user.username]).order_by(
+        EventSessionModel.id).all()
+    for s in players:
+        if s.eventId in leader_events or not window(s.event):
+            continue  # a leader of the event gets the leader's memberships only
+        pairs = set() if s.parkedAt else team_pairs(s.event, s.team, 'player')
+        wanted.setdefault(s.eventId, set()).update(pairs)
+    return {event_id: _fill_parked_sides(pairs, event_id) for event_id, pairs in wanted.items()}
+
+
+def apply_user_event_memberships(user, done=None):
+    """Bring the user's OTS groups and grant rows to _desired_event_pairs; the caller commits.
+
+    Returns None when the rows already match (no OTS call at all), else a
+    MembershipChange. A new pair copies addedInOts from another event's row for it;
+    else a parked group counts as added, and other groups are read once from OTS:
+    a side the user already has is recorded addedInOts=False (never removed), a
+    missing one is added. A pair no longer wanted is removed in OTS only when its
+    row had addedInOts, no other row wants it and no local membership covers it.
+    Raises EventMembershipError when OTS could not be read or changed (OTS is then
+    as before, unless ots_may_differ). done = (added, removed) pairs an earlier
+    attempt already changed in OTS before its rows were lost to a concurrent
+    reconcile of the same user: they are not changed again.
+    """
+    from app.api_v1.groups import _ots_directions
+    desired = _desired_event_pairs(user)
+    rows = EventGroupGrantModel.query.filter_by(userId=user.id).all()
+    have = {(r.eventId, r.groupName, r.direction): r for r in rows}
+    want = {(event_id, name, side) for event_id, pairs in desired.items() for name, side in pairs}
+    added_done, removed_done = done or (set(), set())
+    # A concurrent reconcile may have read a side an earlier attempt of this one had
+    # just added, and recorded it as already held: it is the event's, mark it so
+    corrected = False
+    for r in rows:
+        if not r.addedInOts and (r.groupName, r.direction) in added_done:
+            r.addedInOts = corrected = True
+    if set(have) == want and not corrected:
+        return None
+
+    source = ({(r.groupName, r.direction) for r in rows if r.addedInOts} | added_done) - removed_done
+    flags = {}
+    for r in rows:
+        flags[(r.groupName, r.direction)] = flags.get((r.groupName, r.direction), False) or r.addedInOts
+    for pair in added_done:
+        flags[pair] = True
+    new_pairs = {(name, side) for _event_id, name, side in want - set(have)}
+    unknown = {pair for pair in new_pairs if pair not in flags}
+    ots_name = user.username
+    present = {}
+    for name in sorted({name for name, _side in unknown if not EVENT_GROUP_RE.match(name)}):
+        try:
+            found_name, present[name] = _ots_directions(otsClient, name, user.username)
+        except Exception as e:
+            current_app.logger.exception("Could not read the members of group '%s' from OTS", name)
+            raise EventMembershipError("Could not read group '%s' from OTS" % name) from e
+        if found_name != user.username:
+            ots_name = found_name
+    to_add = set()
+    for pair in unknown:
+        flags[pair] = pair[1] not in present.get(pair[0], set())
+        if flags[pair]:
+            to_add.add(pair)
+
+    wanted_pairs = {(name, side) for _event_id, name, side in want}
+    local = local_group_sides(user.id)
+    target = {pair for pair in source if pair in wanted_pairs or pair[1] in local.get(pair[0], set())} | to_add
+    # Removals: read OTS once per group first; a side OTS no longer lists (e.g. an admin
+    # removed it there) is gone already, so a refused remove cannot block the cleanup
+    for name in sorted({name for name, _side in source - target if not EVENT_GROUP_RE.match(name)}):
+        if name not in present:
+            try:
+                found_name, present[name] = _ots_directions(otsClient, name, user.username)
+            except Exception as e:
+                current_app.logger.exception("Could not read the members of group '%s' from OTS", name)
+                raise EventMembershipError("Could not read group '%s' from OTS" % name) from e
+            if found_name != user.username:
+                ots_name = found_name
+        source = {pair for pair in source if pair[0] != name or pair in target or pair[1] in present[name]}
+    if target != source:
+        try:
+            for event_id in desired:
+                _prepare_memberships(event_id, to_add)
+        except Exception as e:
+            current_app.logger.exception('Could not create the parked groups for %s', user.username)
+            raise EventMembershipError('Could not create the parked groups in OTS') from e
+        failed, unreverted = apply_group_memberships(otsClient, ots_name, source, target)
+        if failed:
+            raise EventMembershipError('OTS group change of %s failed' % ots_name, ots_may_differ=bool(unreverted))
+
+    parked_events = set()
+    for key in set(have) - want:
+        if EVENT_GROUP_RE.match(key[1]):
+            parked_events.add(key[0])
+        db.session.delete(have[key])
+    for event_id, name, side in sorted(want - set(have)):
+        db.session.add(EventGroupGrantModel(eventId=event_id, userId=user.id, groupName=name, direction=side,
+                                            addedInOts=flags[(name, side)]))
+    return MembershipChange(ots_name, source, target, parked_events)
+
+
+def _revert_membership_change(change):
+    """Put OTS back after a change whose rows could not be saved; False if that failed."""
+    if change is None or change.source == change.target:
+        return True
+    failed, _unreverted = apply_group_memberships(otsClient, change.username, change.target, change.source)
+    return not failed
+
+
+def _done_after(done, change):
+    added, removed = done or (set(), set())
+    now_added, now_removed = change.target - change.source, change.source - change.target
+    return (added - now_removed) | now_added, (removed - now_added) | now_removed
+
+
+def _cleanup_parked_groups(event_ids):
+    """cleanup_parked_group per event; a failure is logged and retried by the event job."""
+    for event_id in sorted(event_ids):
+        try:
+            cleanup_parked_group(event_id)
+        except Exception:
+            db.session.rollback()
+            _parked_cleanup_pending.add(event_id)
+            current_app.logger.exception('Could not clean up the parked groups of event %s', event_id)
+
+
+def reconcile_user_event_memberships(user_id):
+    """Reconcile one user's event memberships and commit (after the change that caused it).
+
+    Returns 'changed', 'unchanged' or 'failed' (nothing saved; the event job retries).
+    Grants of a user that no longer exists are dropped (their OTS account is gone).
+    A unique-constraint clash means a concurrent reconcile recorded the same rows:
+    rolled back and run once more, never reverting OTS (it is right).
+    """
+    done = None
+    for _attempt in range(2):
+        try:
+            user = UserModel.get_user_by_id(user_id)
+            if user is None:
+                rows = EventGroupGrantModel.query.filter_by(userId=user_id).all()
+                if not rows:
+                    return 'unchanged'
+                _parked_cleanup_pending.update(r.eventId for r in rows if EVENT_GROUP_RE.match(r.groupName))
+                for r in rows:
+                    db.session.delete(r)
+                db.session.commit()
+                return 'changed'
+            change = apply_user_event_memberships(user, done)
+        except Exception:
+            db.session.rollback()
+            current_app.logger.exception('Could not reconcile the event memberships of user %s', user_id)
+            return 'failed'
+        if change is None:
+            return 'changed' if done else 'unchanged'
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            done = _done_after(done, change)
+            continue
+        except Exception:
+            db.session.rollback()
+            current_app.logger.exception('Could not save the event memberships of user %s, reverting OTS', user_id)
+            if not _revert_membership_change(change):
+                current_app.logger.error('OTS groups of %s could not be reverted; OTS and the portal may differ',
+                                         change.username)
+            return 'failed'
+        _cleanup_parked_groups(change.parked_events)
+        return 'changed'
+    current_app.logger.error('Event memberships of user %s kept clashing with another reconcile', user_id)
+    return 'failed'
+
+
+def _reconcile_users(user_ids):
+    """Reconcile and commit each user; returns (membershipsUpdated, membershipsFailed)."""
+    updated, failed = 0, 0
+    for user_id in sorted(user_ids):
+        try:
+            result = reconcile_user_event_memberships(user_id)
+        except Exception:
+            db.session.rollback()
+            current_app.logger.exception('Could not reconcile the event memberships of user %s', user_id)
+            result = 'failed'
+        updated += result == 'changed'
+        failed += result == 'failed'
+    return updated, failed
+
+
+def _event_member_ids(event_ids):
+    """Ids of the users whose event memberships the events can affect: those holding
+    grants of them, their personal leaders and their open individual players."""
+    event_ids = list(event_ids)
+    if not event_ids:
+        return set()
+    ids = {row[0] for row in db.session.query(EventGroupGrantModel.userId).filter(
+        EventGroupGrantModel.eventId.in_(event_ids)).all()}
+    ids |= {row[0] for row in db.session.query(EventTeamLeaderModel.userId).filter(
+        EventTeamLeaderModel.eventId.in_(event_ids)).all()}
+    names = {row[0].lower() for row in db.session.query(EventSessionModel.otsUsername).filter(
+        EventSessionModel.mode == 'individual', EventSessionModel.closedAt.is_(None),
+        EventSessionModel.eventId.in_(event_ids), EventSessionModel.otsUsername.isnot(None)).all()}
+    if names:
+        ids |= {row[0] for row in db.session.query(UserModel.id).filter(
+            db.func.lower(UserModel.username).in_(names)).all()}
+    return ids
+
+
+def _groups_pending_body(user_ids):
+    """Best-effort reconcile after an already committed revocation: groupsPending is
+    True when OTS could not be updated yet (the event job retries)."""
+    _updated, failed = _reconcile_users(user_ids)
+    return {'groupsPending': bool(failed)}
+
+
+def _membership_body(user_ids):
+    updated, failed = _reconcile_users(user_ids)
+    return {'membershipsUpdated': updated, 'membershipsFailed': failed}
+
+
+def _commit_with_memberships(user_id, stage):
+    """All or nothing for a change that gives a user event memberships (designation, bind).
+
+    stage() makes and flushes the local change (an IntegrityError from it reaches
+    the caller) and returns its result. Then OTS follows and everything is
+    committed. Returns (result, None) or (None, error response): 502 when OTS could
+    not be changed (nothing changed), 500 when the commit failed (OTS put back;
+    otsMayDiffer when that failed too).
+    """
+    done = None
+    for _attempt in range(2):
+        result = stage()
+        try:
+            change = apply_user_event_memberships(UserModel.get_user_by_id(user_id), done)
+        except EventMembershipError as e:
+            db.session.rollback()
+            if e.ots_may_differ:
+                return None, (jsonify({'error': MEMBERSHIP_OTS_DIFFER_ERROR, 'otsMayDiffer': True}), 502)
+            return None, (jsonify({'error': MEMBERSHIP_OTS_ERROR, 'otsMayDiffer': False}), 502)
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            if change is None:
+                raise  # the local change itself clashed
+            # A concurrent reconcile recorded the same grant rows: OTS is right, never revert
+            done = _done_after(done, change)
+            continue
+        except Exception:
+            db.session.rollback()
+            current_app.logger.exception('Could not save an event membership change of user %s, reverting OTS', user_id)
+            if _revert_membership_change(change):
+                return None, (jsonify({'error': MEMBERSHIP_SAVE_ERROR, 'otsMayDiffer': False}), 500)
+            return None, (jsonify({'error': MEMBERSHIP_SAVE_DIFFER_ERROR, 'otsMayDiffer': True}), 500)
+        if change is not None:
+            _cleanup_parked_groups(change.parked_events)
+        return result, None
+    return None, (jsonify({'error': 'Could not save the change, try again'}), 409)
+
+
+def remove_user_event_memberships(user):
+    """Before a user is deleted (their OTS account goes too): close their open individual
+    sessions and drop their grant rows (caller commits). Parked groups only they held
+    are deleted by the next event job run."""
+    _individual_sessions_query([user.username]).update(
+        {'closedAt': datetime.now(), 'closeReason': 'user deleted'}, synchronize_session=False)
+    rows = EventGroupGrantModel.query.filter_by(userId=user.id).all()
+    _parked_cleanup_pending.update(r.eventId for r in rows if EVENT_GROUP_RE.match(r.groupName))
+    for r in rows:
+        db.session.delete(r)
+
+
+def reconcile_event_memberships():
+    """Event job: reconcile everyone holding grants or taking part in an event whose
+    membership window is open; commit per user, a failure is retried next run. Then
+    retry pending parked-group deletes. Returns (changed, failed)."""
+    now = datetime.now()
+    open_events = [e.id for e in EventModel.query.filter_by(active=True).all() if _membership_window_open(e, now)]
+    user_ids = {row[0] for row in db.session.query(EventGroupGrantModel.userId).distinct().all()}
+    user_ids |= _event_member_ids(open_events)
+    result = _reconcile_users(user_ids)
+    _cleanup_parked_groups(set(_parked_cleanup_pending))
+    return result
+
+
+# ----------------------------------------------------------------------------
+# Local group sides next to event grants (login mirror)
+# ----------------------------------------------------------------------------
+def local_group_sides(user_id):
+    """{group name: {IN, OUT}} of a user's local (permanent) group memberships."""
+    sides = {}
+    for assoc in GroupUserAssociation.query.filter_by(user_id=user_id).all():
+        if assoc.group:
+            sides.setdefault(assoc.group.name, set()).update(_direction_sides(assoc.direction))
+    return sides
+
+
+def event_only_sides(user_id, local_sides):
+    """{group name: {IN, OUT}} an event added in OTS (addedInOts) that no local membership holds."""
+    sides = {}
+    for grant in EventGroupGrantModel.query.filter_by(userId=user_id, addedInOts=True).all():
+        if grant.direction not in local_sides.get(grant.groupName, set()):
+            sides.setdefault(grant.groupName, set()).add(grant.direction)
+    return sides
 
 
 def _read_eud_index(usernames):

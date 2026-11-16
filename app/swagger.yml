@@ -792,6 +792,32 @@ components:
             Open device accounts that kept their old OTS groups (OTS failure); they are
             retried by saving again
 
+    MembershipCounts:
+      type: object
+      description: >
+        Event memberships of portal accounts (personal leaders and individual players),
+        reconciled right after the change: they hold their team group only from
+        membershipLeadHours before validFrom until validUntil, and lose only what an
+        event added.
+      properties:
+        membershipsUpdated:
+          type: integer
+          description: Users whose OTS groups (and grant rows) were changed
+        membershipsFailed:
+          type: integer
+          description: >
+            Users whose OTS groups could not be changed (OTS failure); nothing was
+            changed for them and the periodic event job retries them
+
+    GroupsPending:
+      type: object
+      properties:
+        groupsPending:
+          type: boolean
+          description: >
+            True when the access was ended but the event memberships it gave could not
+            be removed in OTS yet; the periodic event job retries them
+
 paths:
   /auth/login:
     post:
@@ -1186,7 +1212,10 @@ paths:
         account (organizerTeamId null removes the organizer memberships). OTS
         failures never fail the request; submitting the same values again retries
         the accounts that failed (the periodic event job also retries them).
-        validUntil cannot be cleared; when playerAccessMode or validUntil is sent and
+        When validFrom, validUntil, active, membershipLeadHours, organizerTeamId or
+        organizerDirection is submitted, the event memberships of its personal leaders
+        and individual players are reconciled right away (membershipsUpdated /
+        membershipsFailed). validUntil cannot be cleared; when playerAccessMode or validUntil is sent and
         the event would have no validUntil, the request is refused (older events
         without one can still get other edits). registrationCodeId is only checked
         when it changes.
@@ -1229,13 +1258,15 @@ paths:
         '200':
           description: >
             Event updated; with organizerTeamId or organizerDirection in the body also
-            the reprovision counts
+            the reprovision counts, with a membership field (see description) the
+            membership counts
           content:
             application/json:
               schema:
                 allOf:
                   - $ref: '#/components/schemas/Event'
                   - $ref: '#/components/schemas/ReprovisionCounts'
+                  - $ref: '#/components/schemas/MembershipCounts'
         '400':
           description: >
             Invalid input, the result would be an event without validUntil,
@@ -1298,8 +1329,10 @@ paths:
         makes that user a personal leader of the team (see `/events/{id}/team-leaders`,
         source `link`, bound to the link's current version) and returns
         mode `leader-account` with a redirect; no tokens are issued and no displayName is
-        needed. An invalid or expired token is 401; an expired user account or an
-        impersonation session is 403. Counts towards the leader join throttle.
+        needed; the user is added to the team group in OTS at once, all or nothing
+        (502 when OTS fails, nothing changed). An invalid or expired token is 401; an
+        expired user account or an impersonation session is 403. Counts towards the
+        leader join throttle.
       parameters:
         - name: token
           in: path
@@ -1329,7 +1362,8 @@ paths:
           description: >
             Leader link without a valid displayName (missing, empty, longer than 80
             characters or with control characters): code `display_name_required`, no
-            session is created
+            session is created; or a leader link sent by a user without an OTS account
+            yet (an OIDC user without a password): code `no_ots_account`
         '403':
           description: >
             Events disabled, event inactive, not started or ended; or, for a leader link
@@ -1349,7 +1383,15 @@ paths:
             Per-team/per-event device account cap or per-link creation throttle reached;
             for leader links more than 10 joins per minute on the link
         '500':
-          description: Could not provision team access or generate the enrollment
+          description: >
+            Could not provision team access or generate the enrollment; or, for a
+            leader link with a normal user session, the designation could not be saved
+            (OTS put back; otsMayDiffer true when that failed too)
+        '502':
+          description: >
+            Leader link with a normal user session: OpenTAK Server groups could not be
+            read or changed; nothing was changed (otsMayDiffer false), or a failed
+            change could not be put back (otsMayDiffer true)
 
   /events/teams/{id}:
     put:
@@ -1393,7 +1435,9 @@ paths:
         '200':
           description: >
             The team; with otsGroupId in the body also reprovisioned (accounts moved)
-            and reprovisionFailed (accounts that kept their old group)
+            and reprovisionFailed (accounts that kept their old group), and
+            membershipsUpdated / membershipsFailed (see MembershipCounts) for the
+            leaders and players of the events the team takes part in
         '400':
           description: Invalid input or unknown group/user
         '404':
@@ -1419,7 +1463,8 @@ paths:
         '200':
           description: >
             Team deleted; reprovisioned/reprovisionFailed are included when organizer
-            devices of an event were affected
+            devices of an event were affected; membershipsUpdated / membershipsFailed
+            (see MembershipCounts) always
         '404':
           description: Team not found
         '409':
@@ -1491,13 +1536,16 @@ paths:
           description: >
             Link created (includes the raw token and url once). When the event has an
             organizer (HQ) team, its devices are re-provisioned (a team new to the event
-            is added to them) and reprovisioned/reprovisionFailed are included.
+            is added to them) and reprovisioned/reprovisionFailed are included. The
+            event memberships of the event's leaders and players are reconciled
+            (membershipsUpdated / membershipsFailed).
           content:
             application/json:
               schema:
                 allOf:
                   - $ref: '#/components/schemas/EventLink'
                   - $ref: '#/components/schemas/ReprovisionCounts'
+                  - $ref: '#/components/schemas/MembershipCounts'
         '400':
           description: Missing teamId/role, unknown team or onboarding code, or invalid direction
         '403':
@@ -1521,6 +1569,9 @@ paths:
         (the periodic event job also retries them).
         OTS failures never fail the request. A leader link's direction applies to the
         leader's own devices. Devices pick up the change when they reconnect.
+        Personal leaders (leader link) and individual players (player link) of the team
+        hold the team group in the link's direction; the event's memberships are
+        reconciled right away (membershipsUpdated / membershipsFailed).
       security:
         - bearerAuth: []
       parameters:
@@ -1556,6 +1607,7 @@ paths:
                       reprovisionFailed:
                         type: integer
                         description: Open accounts that kept their old OTS groups
+                  - $ref: '#/components/schemas/MembershipCounts'
         '400':
           description: direction missing or not one of BOTH, IN, OUT
         '404':
@@ -1582,13 +1634,45 @@ paths:
         '200':
           description: >
             Link deleted; reprovisioned/reprovisionFailed are included when the event
-            has an organizer team
+            has an organizer team; membershipsUpdated / membershipsFailed (see
+            MembershipCounts) always
         '404':
           description: Link not found
         '409':
           description: >
             The last link of the event's organizer (HQ) team; choose another organizer
             team first
+
+  /events/links/{id}/revoke:
+    post:
+      tags:
+        - Events
+      summary: Regenerate the token of an event link (events_admin only) 🔒
+      description: >
+        The old printed link/QR stops working, its open leader sessions are marked
+        revoked and personal leaders bound through it lose their access at once.
+        Their event memberships are then removed in OTS, best effort.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: The link with its new raw token and url, plus groupsPending
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/EventLink'
+                  - $ref: '#/components/schemas/GroupsPending'
+        '403':
+          description: The link's onboarding code carries a role with permissions the caller does not hold
+        '404':
+          description: Link not found
 
   /events/links/{id}/url:
     get:
@@ -1790,7 +1874,10 @@ paths:
       description: >
         The user keeps their normal login and rights and gets the team's leader page
         (`/events/my-team*`) while the event is open. Also creates the user's leader
-        session row (kind account) that the devices they enrol record.
+        session row (kind account) that the devices they enrol record. Inside the
+        event's membership window (membershipLeadHours before validFrom until
+        validUntil) the user is added to the team group in OTS right away, all or
+        nothing.
       security:
         - bearerAuth: []
       parameters:
@@ -1821,11 +1908,22 @@ paths:
         '400':
           description: >
             teamId/userId missing or not integers, the team has no link in this event,
-            unknown or expired user, or the user is the shared leader account of a team
+            unknown or expired user, the user is the shared leader account of a team, or
+            the user has no OTS account yet (an OIDC user without a password; code
+            `no_ots_account`)
         '404':
           description: Event not found
         '409':
           description: The user is already a leader of this team in this event
+        '500':
+          description: >
+            Could not save the designation; the OTS change was put back (otsMayDiffer
+            true when that failed too)
+        '502':
+          description: >
+            OpenTAK Server groups could not be read or changed; nothing was changed
+            (otsMayDiffer false), or a failed change could not be put back
+            (otsMayDiffer true)
 
   /events/{id}/team-leader-candidates:
     get:
@@ -1884,7 +1982,8 @@ paths:
       summary: Remove a personal leader (events_admin only) 🔒
       description: >
         Ends the user's access to the team page at once and marks their leader session
-        row revoked. The devices they enrolled stay open.
+        row revoked. The devices they enrolled stay open. The event memberships the
+        designation gave are then removed in OTS, best effort (groupsPending).
       security:
         - bearerAuth: []
       parameters:
@@ -1901,6 +2000,14 @@ paths:
       responses:
         '200':
           description: Removed
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - type: object
+                    properties:
+                      message: {type: string}
+                  - $ref: '#/components/schemas/GroupsPending'
         '404':
           description: Not found in this event
 
@@ -1946,7 +2053,8 @@ paths:
         `/auth/permissions`, 403 on `/events/my-team*`) without regenerating the link, so
         the other leaders of the team keep working. The device accounts the leader created
         stay open; close them separately. Regenerating the leader link still ends all of
-        its sessions. For a personal leader (kind account) the designation is removed.
+        its sessions. For a personal leader (kind account) the designation is removed and
+        the event memberships it gave are removed in OTS, best effort (groupsPending).
       security:
         - bearerAuth: []
       parameters:
@@ -1966,7 +2074,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/EventLeaderSession'
+                allOf:
+                  - $ref: '#/components/schemas/EventLeaderSession'
+                  - $ref: '#/components/schemas/GroupsPending'
         '404':
           description: Leader session not found in this event
         '409':
