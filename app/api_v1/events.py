@@ -113,6 +113,10 @@ def _link_to_dict(link, raw_token=None):
             'name': link.onboardingCode.name,
             'onboardingCode': visible_code_value(link.onboardingCode),
         } if link.onboardingCode else None,
+        # A player link of an individual-mode event with its own onboarding code (the old
+        # flow): new players register with the event's registration code instead
+        'legacyOnboardingCode': bool(link.onboardingCodeId and link.role == 'player' and link.event
+                                     and link.event.playerAccessMode == 'individual'),
         'createdAt': link.createdAt.isoformat() if link.createdAt else None,
     }
     # The raw token is only returned once, when generated or regenerated.
@@ -220,19 +224,44 @@ def _registration_code_error(code_id, event=None):
         return jsonify({'error': _code_denied_error(
             code, 'Only an administrator can make this onboarding code the registration code of an event')}), 403
     if event is not None:
-        # Teams of the event: those with a link or a personal leader designation
-        team_ids = {row[0] for row in db.session.query(EventLinkModel.eventTeamId).filter(
-            EventLinkModel.eventId == event.id).all()}
-        team_ids |= {row[0] for row in db.session.query(EventTeamLeaderModel.eventTeamId).filter(
-            EventTeamLeaderModel.eventId == event.id).all()}
-        group_ids = {t.otsGroupId for t in EventTeamModel.query.filter(EventTeamModel.id.in_(team_ids)).all()
-                     if t.otsGroupId} if team_ids else set()
+        group_ids = _event_team_group_ids(event.id)
         clash = sorted(a.group.name for a in code.group_associations if a.group_id in group_ids)
         if clash:
             return jsonify({'error': 'The registration code carries the OTS group of a team in this event (%s); '
                                      'players get their team at the event, so choose a code without team groups'
                                      % ', '.join(clash)}), 400
     return None
+
+
+def _event_team_group_ids(event_id):
+    """OTS group ids of the teams of an event: those with a link or a personal leader designation."""
+    team_ids = {row[0] for row in db.session.query(EventLinkModel.eventTeamId).filter(
+        EventLinkModel.eventId == event_id).all()}
+    team_ids |= {row[0] for row in db.session.query(EventTeamLeaderModel.eventTeamId).filter(
+        EventTeamLeaderModel.eventId == event_id).all()}
+    return {t.otsGroupId for t in EventTeamModel.query.filter(EventTeamModel.id.in_(team_ids)).all()
+            if t.otsGroupId} if team_ids else set()
+
+
+def registration_code_team_group_ids(onboarding_code):
+    """OTS group ids of the teams of every event whose registration code this is.
+
+    A registration through the code does not give these groups (players get their
+    team at the event): the check when the code is set can be bypassed by later
+    edits of the code or the teams, so assign_ots_groups skips them at registration.
+    """
+    now = datetime.now()
+    group_ids = set()
+    for event in EventModel.query.filter_by(registrationCodeId=onboarding_code.id).all():
+        if _registration_open(event, now):
+            group_ids |= _event_team_group_ids(event.id)
+    return group_ids
+
+
+def _registration_open(event, now):
+    """True if a registration now is recorded for the event: active, individual mode, not ended."""
+    return bool(event and event.active and event.playerAccessMode == 'individual'
+                and (not event.validUntil or now <= event.validUntil))
 
 
 # ----------------------------------------------------------------------------
@@ -682,6 +711,9 @@ def create_event_link(event_id):
         return jsonify({'error': 'Unknown onboardingCodeId'}), 400
     if _code_denied(onboarding_code):
         return jsonify({'error': _code_denied_error(onboarding_code, 'Only an administrator can bind this onboarding code to a link')}), 403
+    if onboarding_code and role == 'player' and event.playerAccessMode == 'individual':
+        return jsonify({'error': "A player link of an individual-mode event has no onboarding code: players "
+                                 "register with the event's registration code and get their team at the event"}), 400
     # Applies to the device accounts of shared mode; stored for leader links too
     direction = data.get('direction', 'BOTH')
     if direction not in LINK_DIRECTIONS:
@@ -1219,19 +1251,77 @@ def join_event(token):
 
 
 def _join_as_player_individual(event, team, link):
-    """Individual mode: point the player at the normal registration with the
-    event-specific onboarding code on this link (reuses self-service)."""
-    code = link.onboardingCode
-    if not code:
-        return jsonify({'error': 'No registration code is configured for this team'}), 409
-    return jsonify({
+    """Individual mode: a logged-in player joins the link's team by opening its player link.
+
+    Players register team-less (with the event's registration code) and get their
+    team at the event this way, or from a leader/admin move. A user with an OTS
+    account but no session in the event (an existing account) gets a session in the
+    team. The session and the team group in OTS change together, all or nothing
+    (502 when OTS fails: nothing changed, no session left behind). The join window
+    (active, between validFrom and validUntil) is checked by join_event. Anonymous:
+    loginRequired (a legacy link with an onboarding code also gives the registration
+    path, as before). Allowed only for a session without a team yet, or already in
+    this team (no change). Refused: an expired account or an impersonation (403), no
+    OTS account yet (400 no_ots_account), a leader of the event (409 event_leader), a
+    player active in another team (409 other_team) or parked by a leader (409 parked):
+    their leader moves them.
+    """
+    user = _joining_account()
+    base = {
         'role': 'player',
         'mode': 'individual',
         'team': {'id': team.id, 'name': team.name, 'color': team.color},
         'event': {'id': event.id, 'name': event.name},
-        'onboardingCode': code.onboardingCode,
-        'redirectPath': '/register/%s' % code.onboardingCode,
-    }), 200
+    }
+    if user is None:
+        body = dict(base, loginRequired=True)
+        if link.onboardingCode:
+            body['registerPath'] = '/register/%s' % link.onboardingCode.onboardingCode
+        return jsonify(body), 200
+    if _user_expired(user):
+        return jsonify({'error': 'Your account has expired; ask an organiser to renew it',
+                        'code': 'account_expired'}), 403
+    if get_jwt().get('impersonated_by'):
+        return jsonify({'error': 'Not while impersonating a user; move players in the event accounts list instead',
+                        'code': 'impersonating'}), 403
+    if user.has_password is False:
+        return jsonify({'error': 'Set a password first: your account has no OpenTAK Server account yet, so you '
+                                 'cannot join a team', 'code': 'no_ots_account'}), 400
+    if EventTeamLeaderModel.query.filter_by(eventId=event.id, userId=user.id).first():
+        return jsonify({'error': 'You are a team leader in this event, so you cannot join a team as a player',
+                        'code': 'event_leader'}), 409
+    session = _individual_sessions_query([user.username]).filter(
+        EventSessionModel.eventId == event.id).order_by(EventSessionModel.id).first()
+    if session is not None and session.eventTeamId not in (None, team.id) and session.parkedAt is None:
+        return jsonify({'error': 'You are already in another team of this event; ask your team leader to move you',
+                        'code': 'other_team'}), 409
+    if session is not None and session.eventTeamId is not None and session.parkedAt is not None:
+        return jsonify({'error': 'Your team leader took you out of your team; ask your team leader to add you again',
+                        'code': 'parked'}), 409
+    if team.id not in {t.id for t in _event_team_options(event)}:
+        return jsonify({'error': 'This team has no usable OTS group; ask an organiser',
+                        'code': 'team_unusable'}), 409
+    session_id = session.id if session is not None else None
+    team_id, event_id, username, valid_until = team.id, event.id, user.username, event.validUntil
+    was = 'new' if session is None else ('parked' if session.parkedAt else session.eventTeamId)
+
+    def stage():
+        row = EventSessionModel.query.get(session_id) if session_id is not None else None
+        if row is None:
+            # No session in this event yet (an existing account): the scan registers it
+            row = EventSessionModel(eventId=event_id, otsUsername=username, mode='individual',
+                                    expiresAt=valid_until)
+            db.session.add(row)
+        row.eventTeamId, row.parkedAt = team_id, None
+        db.session.flush()
+        db.session.expire(row, ['team'])  # the memberships read the new team
+
+    _result, error = _commit_with_memberships(user.id, stage)
+    if error:
+        return error
+    current_app.logger.info('Event player joined team: team %s event %s user=%s from=%s',
+                            team_id, event_id, username, was)
+    return jsonify(dict(base, assigned=True)), 200
 
 
 def _event_remaining_seconds(event, default_seconds):
@@ -1528,7 +1618,8 @@ def _bind_leader_account(event, team, link, user):
     designation is kept as it is.
     """
     if _user_expired(user):
-        return jsonify({'error': 'Your account has expired; ask an organiser to renew it'}), 403
+        return jsonify({'error': 'Your account has expired; ask an organiser to renew it',
+                        'code': 'account_expired'}), 403
     if get_jwt().get('impersonated_by'):
         return jsonify({'error': 'Not while impersonating a user; designate team leaders in the admin team leaders screen instead'}), 403
     if user.has_password is False:
@@ -1852,28 +1943,50 @@ def create_my_team_enrollment():
 
 
 def record_event_registration(username, onboarding_code):
-    """Track an individual-mode player registration so the team colour can be applied.
+    """Track an individual-mode player registration in every usable event.
 
-    Called after assign_ots_groups in the registration flows; the caller commits.
-    Players may register before the event starts. Never raises into the
-    registration flow.
+    The event's registration code (registrationCodeId) records a team-less, parked
+    session: the player gets a team at the event (scanning the team's player link,
+    or a leader/admin move); until then the event gives the parked groups. A legacy
+    player link with its own onboarding code records the session in the link's team,
+    as before (its code gives that team group anyway). When both apply to one event,
+    the registration code wins.
+
+    Called after assign_ots_groups in the registration flows; the caller commits
+    and then calls apply_registration_memberships. Players may register before the
+    event starts. Never raises into the registration flow.
     """
     try:
         now = datetime.now()
         with db.session.no_autoflush:
-            links = EventLinkModel.query.filter_by(
-                onboardingCodeId=onboarding_code.id, role='player').all()
-            # A code may sit on several links; use one whose event is still usable.
-            for link in links:
-                event = link.event
-                if (event and event.active and event.playerAccessMode == 'individual'
-                        and (not event.validUntil or now <= event.validUntil)):
+            candidates = [(event, None) for event in EventModel.query.filter_by(
+                registrationCodeId=onboarding_code.id).order_by(EventModel.id).all()]
+            candidates += [(link.event, link.eventTeamId) for link in EventLinkModel.query.filter_by(
+                onboardingCodeId=onboarding_code.id, role='player').order_by(EventLinkModel.id).all()]
+            recorded = set()
+            for event, team_id in candidates:
+                if event and event.id not in recorded and _registration_open(event, now):
+                    recorded.add(event.id)
                     db.session.add(EventSessionModel(
-                        eventId=link.eventId, eventTeamId=link.eventTeamId, otsUsername=username,
-                        mode='individual', expiresAt=event.validUntil))
-                    return
+                        eventId=event.id, eventTeamId=team_id, otsUsername=username, mode='individual',
+                        expiresAt=event.validUntil, parkedAt=now if team_id is None else None))
     except Exception:
         current_app.logger.exception('Failed to record event registration for %s', username)
+
+
+def apply_registration_memberships(username):
+    """After a registration is committed: give the new player their event memberships
+    now (the parked groups inside the membership window) rather than at the next event
+    job run. Best effort, never raises; the event job retries a failure."""
+    try:
+        if not _individual_sessions_query([username]).first():
+            return
+        user = UserModel.query.filter(db.func.lower(UserModel.username) == username.lower()).first()
+        if user:
+            reconcile_user_event_memberships(user.id)
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception('Could not apply the event memberships of new player %s', username)
 
 
 # ----------------------------------------------------------------------------
@@ -2630,7 +2743,10 @@ def _account_to_dict(session, euds=None, leader_names=None):
     data = {
         'id': session.id,
         'otsUsername': session.otsUsername,
-        'legacy': session.mode != 'device',
+        # device: a per-device event account; individual: a player's own portal account
+        # (team None while parked = no team yet); legacy shared accounts are read-only
+        'mode': session.mode,
+        'legacy': session.mode not in ('device', 'individual'),
         'team': {'id': session.team.id, 'name': session.team.name, 'color': session.team.color}
         if session.team else None,
         'parked': session.parkedAt is not None,
@@ -2654,7 +2770,7 @@ def list_event_accounts(event_id):
         return jsonify({'error': 'Event not found'}), 404
     sessions = EventSessionModel.query.filter(
         EventSessionModel.eventId == event_id,
-        EventSessionModel.mode.in_(['device', 'shared']),
+        EventSessionModel.mode.in_(['device', 'individual', 'shared']),
         EventSessionModel.closedAt.is_(None),
     ).order_by(EventSessionModel.id).all()
     index = _read_eud_index({s.otsUsername for s in sessions if s.otsUsername}) if sessions else {}
@@ -2665,12 +2781,15 @@ def list_event_accounts(event_id):
     }), 200
 
 
-def _open_device_session(event_id, session_id):
-    """The open device session of this event, or an error response."""
+def _open_device_session(event_id, session_id, individual=False):
+    """The open device session of this event (or, with individual, an individual
+    player's session), else an error response."""
     session = EventSessionModel.query.filter_by(id=session_id, eventId=event_id).first()
     if not session:
         return None, (jsonify({'error': 'Account not found'}), 404)
-    if session.mode != 'device':
+    if session.mode == 'individual' and not individual:
+        return None, (jsonify({'error': 'A player account is a portal account; it cannot be closed here'}), 409)
+    if session.mode not in ('device', 'individual'):
         return None, (jsonify({'error': 'Legacy shared accounts cannot be managed here'}), 409)
     if session.closedAt:
         return None, (jsonify({'error': 'Account is already closed'}), 409)
@@ -2678,7 +2797,7 @@ def _open_device_session(event_id, session_id):
 
 
 def _perform_account_move(session, target_team, log_extra=''):
-    """Move an open device session to target_team (None = park) in OTS and the DB.
+    """Move an open device or individual session to target_team (None = park) in OTS and the DB.
 
     Shared by the admin and leader endpoints; the caller has already authorised
     the move and validated the target. Returns a Flask response.
@@ -2689,6 +2808,8 @@ def _perform_account_move(session, target_team, log_extra=''):
         return jsonify({'account': _account_to_dict(session)}), 200
     if session.expiresAt and session.expiresAt < datetime.now():
         return jsonify({'error': 'This account has expired'}), 409
+    if session.mode == 'individual':
+        return _move_individual_player(session, target_team, log_extra)
 
     username = session.otsUsername
     source = session_group_memberships(session)
@@ -2732,15 +2853,48 @@ def _perform_account_move(session, target_team, log_extra=''):
     return jsonify({'account': _account_to_dict(session)}), 200
 
 
+def _move_individual_player(session, target_team, log_extra):
+    """_perform_account_move for an individual player: the session gets the team (or is
+    parked) and the player's portal account follows in OTS, all or nothing."""
+    user = UserModel.query.filter(db.func.lower(UserModel.username) == (session.otsUsername or '').lower()).first()
+    if user is None:
+        return jsonify({'error': 'This player has no portal account any more'}), 409
+    if EventTeamLeaderModel.query.filter_by(eventId=session.eventId, userId=user.id).first():
+        return jsonify({'error': 'This player is a team leader in this event; their team comes from that',
+                        'code': 'event_leader'}), 409
+    session_id, event_id, username = session.id, session.eventId, user.username
+    team_id = target_team.id if target_team else None
+    to_name = target_team.name if target_team else 'parked'
+    from_name = 'parked' if session.parkedAt else (session.team.name if session.team else None)
+
+    def stage():
+        row = EventSessionModel.query.get(session_id)
+        if team_id is None:
+            row.parkedAt = datetime.now()
+        else:
+            row.eventTeamId, row.parkedAt = team_id, None
+        db.session.flush()
+        db.session.expire(row, ['team'])  # the memberships read the new team
+        return row
+
+    moved, error = _commit_with_memberships(user.id, stage)
+    if error:
+        return error
+    current_app.logger.info(
+        'Event account move: actor=%s%s event=%s account=%s from=%s to=%s',
+        get_jwt_identity(), log_extra, event_id, username, from_name, to_name)
+    return jsonify({'account': _account_to_dict(moved)}), 200
+
+
 @api_v1.route('/events/<int:event_id>/accounts/<int:session_id>/move', methods=['POST'])
 @jwt_required()
 @require_permission('events.accounts.edit')
 def move_event_account(event_id, session_id):
-    """Move a device account to another team's OTS group, or park it (teamId null).
+    """Move a device account or an individual player to another team's OTS group, or park it (teamId null).
 
     The device only picks the change up when it reconnects.
     """
-    session, error = _open_device_session(event_id, session_id)
+    session, error = _open_device_session(event_id, session_id, individual=True)
     if error:
         return error
     data = request.get_json(silent=True) or {}
@@ -2757,6 +2911,8 @@ def move_event_account(event_id, session_id):
             return jsonify({'error': 'Unknown teamId'}), 400
         if not target_team.otsGroup or target_team.otsGroup.missing_in_ots:
             return jsonify({'error': 'This team has no usable OTS group'}), 400
+        if target_team.id not in {t.id for t in _event_team_options(session.event)}:
+            return jsonify({'error': 'This team does not take part in the event (it has no link in it)'}), 400
 
     return _perform_account_move(session, target_team)
 
@@ -2875,7 +3031,7 @@ def list_my_team_accounts():
         return error
     sessions = EventSessionModel.query.filter(
         EventSessionModel.eventId == event.id,
-        EventSessionModel.mode.in_(['device', 'shared']),
+        EventSessionModel.mode.in_(['device', 'individual', 'shared']),
         EventSessionModel.closedAt.is_(None),
     ).order_by(EventSessionModel.id).all()
     index = _read_eud_index({s.otsUsername for s in sessions if s.otsUsername}) if sessions else {}
@@ -2913,7 +3069,7 @@ def move_my_team_account(session_id):
     event, team, error = _leader_scope()
     if error:
         return error
-    session, error = _open_device_session(event.id, session_id)
+    session, error = _open_device_session(event.id, session_id, individual=True)
     if error:
         return error
     data = request.get_json(silent=True) or {}

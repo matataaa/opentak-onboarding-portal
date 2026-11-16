@@ -45,10 +45,18 @@ def assign_ots_groups(username, onboarding_code, user=None):
         current_app.logger.warning(f"assign_ots_groups: no group associations found for onboarding code '{onboarding_code.name}' (id={onboarding_code.id})")
         return []
 
+    # The registration code of an event never gives a team group of that event: players get their team at the event
+    from app.api_v1.events import registration_code_team_group_ids
+    event_team_groups = registration_code_team_group_ids(onboarding_code)
+
     failed_groups = []
     for assoc in assocs:
         group = assoc.group
         current_app.logger.info(f"assign_ots_groups: processing group '{group.name}' (id={group.id}, active={group.active}, direction={assoc.direction})")
+
+        if group.id in event_team_groups:
+            current_app.logger.warning(f"assign_ots_groups: not giving {username} group '{group.name}': it is a team group of an event whose registration code is '{onboarding_code.name}'")
+            continue
 
         if not group.active:
             current_app.logger.info(f"assign_ots_groups: skipping inactive group {group.name}")
@@ -776,6 +784,8 @@ def register():
             # Commit all changes
             from app.models import db
             db.session.commit()
+            from app.api_v1.events import apply_registration_memberships
+            apply_registration_memberships(username)
 
             # Send welcome email (not verification email)
             try:
@@ -1193,6 +1203,8 @@ def verify_email():
         # Commit all changes
         from app.models import db
         db.session.commit()
+        from app.api_v1.events import apply_registration_memberships
+        apply_registration_memberships(pending.username)
 
         # Delete pending registration
         PendingRegistrationModel.delete_by_id(pending.id)
@@ -1844,6 +1856,8 @@ def approve_registration(token):
 
         db.session.commit()
         ots_user_created = False
+        from app.api_v1.events import apply_registration_memberships
+        apply_registration_memberships(pending.username)
 
         PendingRegistrationModel.delete_by_id(pending.id)
 

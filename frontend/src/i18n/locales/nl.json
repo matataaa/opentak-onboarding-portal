@@ -529,7 +529,6 @@
     "validUntil": "Eindigt om",
     "modeIndividual": "Spelers: individuele accounts",
     "modeShared": "Spelers: één account per apparaat",
-    "sharedNeedsEnd": "Gedeelde modus vereist een eindtijd (geldig tot) zodat apparaataccounts kunnen verlopen.",
     "cleanupDeactivate": "Opruimen: deactiveren",
     "cleanupDelete": "Opruimen: verwijderen",
     "addEvent": "Event toevoegen",
@@ -634,7 +633,18 @@
     "teamLeaderSourceAdmin": "Beheerder",
     "teamLeaderSourceLink": "Leiderlink",
     "leaderSessionAccount": "Eigen account: {{username}}",
-    "leaderSessionAccountRevokeConfirm": "{{name}} verwijderen als teamleider? De toegang tot de teampagina stopt direct; de apparaten die hij of zij heeft aangemeld blijven open."
+    "leaderSessionAccountRevokeConfirm": "{{name}} verwijderen als teamleider? De toegang tot de teampagina stopt direct; de apparaten die hij of zij heeft aangemeld blijven open.",
+    "membershipsFailed": "De OpenTAK Server-groepen van {{failed}} eventdeelnemer(s) konden nog niet worden bijgewerkt; dit wordt binnen ongeveer 15 minuten automatisch opnieuw geprobeerd.",
+    "groupsPending": "De OpenTAK Server-groepen konden nog niet worden bijgewerkt; dit wordt binnen ongeveer 15 minuten automatisch opnieuw geprobeerd.",
+    "validUntilRequired": "Elk event heeft een eindtijd nodig (eindigt om): apparaataccounts en teamlidmaatschappen eindigen daarmee.",
+    "membershipLeadHours": "Groepen voor de start (uren)",
+    "membershipLeadHoursHint": "Leiders en spelers worden zoveel uur (0-168) voor de start van het event in hun teamgroepen gezet, en eruit gehaald als het eindigt.",
+    "registrationCode": "Registratiecode",
+    "registrationCodeHint": "Spelers registreren zich met deze code voor het hele event en krijgen hun team op het event: door de spelerslink van hun team te openen terwijl ze zijn ingelogd, of via hun teamleider. De code mag geen teamgroep van dit event bevatten.",
+    "legacyCode": "Oude werkwijze",
+    "legacyCodeHint": "Deze spelerslink heeft nog een eigen onboardingcode (oude werkwijze). Nieuwe spelers registreren zich beter met de registratiecode van het event.",
+    "accountNoTeam": "Nog geen team",
+    "accountIndividual": "Spelersaccount"
   },
   "eventsMyTeam": {
     "chooseTeam": "Kies je team",
@@ -674,7 +684,13 @@
     "addConfirm": "Dit apparaat aan je team toevoegen?",
     "actionFailed": "De wijziging kon niet worden doorgevoerd.",
     "leaderName": "Leider: {{name}}",
-    "enrolledBy": "Aangemeld door {{name}}"
+    "enrolledBy": "Aangemeld door {{name}}",
+    "individualHint": "Spelers openen deze link terwijl ze met hun eigen account zijn ingelogd om bij je team aan te sluiten. Je kunt spelers zonder team ook toevoegen vanuit de lijst hieronder.",
+    "statusNoTeam": "Nog geen team",
+    "playerAccount": "Spelersaccount",
+    "removePlayerConfirm": "Deze speler uit je team halen? De speler wordt geparkeerd: ziet niemand meer en wordt door niemand meer gezien.",
+    "movePlayerConfirm": "Deze speler naar een ander team verplaatsen? De speler verlaat je team.",
+    "addPlayerConfirm": "Deze speler aan je team toevoegen?"
   },
   "eventsShared": {
     "openInAtak": "Openen in ATAK",
@@ -693,7 +709,22 @@
     "noEnrollment": "Er is nu geen enrollment beschikbaar.",
     "leaderNameLabel": "Je naam",
     "leaderNameHint": "Zichtbaar voor de organisatie, zodat die ziet wie de leidertoegang gebruikt.",
-    "leaderJoin": "Doorgaan"
+    "leaderJoin": "Doorgaan",
+    "otherTeam": "Je zit al in een ander team van dit event. Vraag je teamleider om je te verplaatsen.",
+    "eventLeader": "Je bent teamleider in dit event, dus je kunt niet als speler bij een team aansluiten.",
+    "parked": "Je teamleider heeft je uit je team gehaald. Vraag je teamleider om je weer toe te voegen.",
+    "noOtsAccount": "Je account heeft nog geen OpenTAK Server-account. Stel eerst een wachtwoord in en scan daarna de teamcode opnieuw.",
+    "accountExpired": "Je account is verlopen. Vraag een organisator om het te verlengen.",
+    "impersonating": "Niet mogelijk terwijl je als een andere gebruiker bent ingelogd. Verplaats spelers in de accountlijst van het event.",
+    "teamUnusable": "Dit team heeft nog geen bruikbare OpenTAK Server-groep. Vraag een organisator.",
+    "loginToJoin": "Log in om bij team {{team}} van {{event}} aan te sluiten.",
+    "logIn": "Inloggen",
+    "register": "Registreren",
+    "registerThenScan": "Nog geen account? Registreer je eerst en open deze link daarna opnieuw terwijl je bent ingelogd.",
+    "assigned": "Je zit in team {{team}} van {{event}}.",
+    "assignedHint": "Je TAK-app neemt het team over zodra hij opnieuw verbindt (herstart hem of zet de verbinding uit en aan).",
+    "toDashboard": "Naar dashboard",
+    "switchAccount": "Je bent ingelogd met een gedeelde leiders- of kiosksessie. Log eerst uit, open deze link daarna opnieuw en log in met je eigen account."
   },
   "admin": {
     "dashboard": {
@@ -773,7 +804,8 @@
       "userNotCreated": "De gebruiker is niet aangemaakt.",
       "otsMayDiffer": "OpenTAK Server en de portal kunnen verschillen: controleer dit account in OpenTAK Server.",
       "failedDelete": "Verwijderen van gebruiker mislukt",
-      "pageInfo": "Pagina {{page}} van {{totalPages}} ({{total}} totaal)"
+      "pageInfo": "Pagina {{page}} van {{totalPages}} ({{total}} totaal)",
+      "keptForEvent": "Blijven in OpenTAK Server tot het event eindigt, omdat een event ze nog nodig heeft: {{groups}}."
     },
     "roles": {
       "title": "Rollenbeheer",
@@ -933,7 +965,8 @@
       "skipReason_incomplete": "OTS gaf een onvolledige groepenlijst terug",
       "skipReason_empty": "OTS gaf geen groepen terug",
       "skipReason_malformed": "OTS gaf een onverwachte groepenlijst terug",
-      "skipReason_invalid": "OTS gaf een ongeldige groepenlijst terug"
+      "skipReason_invalid": "OTS gaf een ongeldige groepenlijst terug",
+      "keptForEvent": "Blijft in OpenTAK Server tot het event eindigt, omdat een event het nog nodig heeft: {{sides}}."
     },
     "onboardingCodes": {
       "title": "Onboarding-codes beheer",
@@ -1435,7 +1468,7 @@
         },
         "events_enabled": {
           "label": "Events-module",
-          "description": "Schakel de events-module in (teams, events en toegangslinks). Indien uitgeschakeld zijn de Events-beheermodule en alle eventlinks niet beschikbaar."
+          "description": "Schakel de events-module in (teams, events en toegangslinks). Indien uitgeschakeld zijn de Events-beheermodule en alle eventlinks niet beschikbaar, en worden de eventgroepslidmaatschappen van leiders en spelers binnen ongeveer 15 minuten uit OpenTAK Server verwijderd."
         },
         "meshtastic_enabled": {
           "label": "Meshtastic-module",

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { Link, useParams, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { QRCodeSVG } from 'qrcode.react';
 import { eventsAPI } from '../services/api';
@@ -23,6 +23,17 @@ const saveLeaderName = (name) => {
 const internalPath = (value) =>
   typeof value === 'string' && value.startsWith('/') && !value.startsWith('//') ? value : '/events/my-team';
 
+// Refusals of an individual player link, by error code
+const PLAYER_REFUSALS = {
+  other_team: 'eventsJoin.otherTeam',
+  event_leader: 'eventsJoin.eventLeader',
+  parked: 'eventsJoin.parked',
+  no_ots_account: 'eventsJoin.noOtsAccount',
+  account_expired: 'eventsJoin.accountExpired',
+  impersonating: 'eventsJoin.impersonating',
+  team_unusable: 'eventsJoin.teamUnusable',
+};
+
 export default function EventsJoin() {
   const { token } = useParams();
   const navigate = useNavigate();
@@ -31,7 +42,7 @@ export default function EventsJoin() {
   // A normal (not shared leader) session joins with its token: a leader link then makes
   // this user a personal leader and the session stays as it is
   const asUser = !!user && !isLeaderSession;
-  const [state, setState] = useState('loading'); // loading | name | player | error
+  const [state, setState] = useState('loading'); // loading | name | player | login | switchAccount | assigned | error
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [leaderName, setLeaderName] = useState('');
@@ -43,7 +54,7 @@ export default function EventsJoin() {
   // re-runs effects in dev); keep them in a ref and guard the request by token.
   // It waits for auth to load, so a logged-in user's join carries their session.
   const latest = useRef({});
-  latest.current = { navigate, oidcLogin, updateUser, t, asUser };
+  latest.current = { navigate, oidcLogin, updateUser, t, asUser, loggedIn: !!user };
   const joinedToken = useRef(null);
 
   useEffect(() => {
@@ -64,7 +75,20 @@ export default function EventsJoin() {
           return;
         }
         if (d.role === 'player' && d.mode === 'individual') {
-          latest.current.navigate(`/register/${d.onboardingCode}`);
+          // Individual players join their team logged in; a legacy link can still register.
+          // A shared leader or kiosk session also gets loginRequired: the login page would
+          // send it straight back here, so it is asked to log out instead (no redirect loop)
+          if (d.loginRequired && latest.current.loggedIn) {
+            setData(d);
+            setState('switchAccount');
+            return;
+          }
+          if (d.loginRequired && !d.registerPath) {
+            latest.current.navigate(`/login?next=${encodeURIComponent(`/events/join/${token}`)}`);
+            return;
+          }
+          setData(d);
+          setState(d.loginRequired ? 'login' : 'assigned');
           return;
         }
         setData(d);
@@ -77,7 +101,8 @@ export default function EventsJoin() {
           setState('name');
           return;
         }
-        setError(e.response?.data?.error || latest.current.t('eventsJoin.failed'));
+        const refusal = PLAYER_REFUSALS[e.response?.data?.code];
+        setError(refusal ? latest.current.t(refusal) : (e.response?.data?.error || latest.current.t('eventsJoin.failed')));
         setState('error');
       });
   }, [token, authLoading]);
@@ -128,6 +153,37 @@ export default function EventsJoin() {
           </button>
           {nameError && <p className="events-join-error">{nameError}</p>}
         </form>
+      </div>
+    );
+  }
+  if (state === 'login') {
+    return (
+      <div className="events-join">
+        <h1>{data.team?.name}</h1>
+        <p>{t('eventsJoin.loginToJoin', { team: data.team?.name, event: data.event?.name })}</p>
+        <div className="events-join-actions">
+          <Link className="btn btn-primary" to={`/login?next=${encodeURIComponent(`/events/join/${token}`)}`}>{t('eventsJoin.logIn')}</Link>
+          <Link className="btn btn-secondary" to={internalPath(data.registerPath)}>{t('eventsJoin.register')}</Link>
+        </div>
+        <p className="events-join-hint">{t('eventsJoin.registerThenScan')}</p>
+      </div>
+    );
+  }
+  if (state === 'switchAccount') {
+    return (
+      <div className="events-join">
+        <h1>{data.team?.name}</h1>
+        <p className="events-join-error">{t('eventsJoin.switchAccount')}</p>
+      </div>
+    );
+  }
+  if (state === 'assigned') {
+    return (
+      <div className="events-join">
+        <h1>{data.team?.name}</h1>
+        <p>{t('eventsJoin.assigned', { team: data.team?.name, event: data.event?.name })}</p>
+        <p className="events-join-hint">{t('eventsJoin.assignedHint')}</p>
+        <Link className="btn btn-primary" to="/dashboard">{t('eventsJoin.toDashboard')}</Link>
       </div>
     );
   }

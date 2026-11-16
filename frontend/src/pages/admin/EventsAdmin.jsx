@@ -57,9 +57,13 @@ export default function EventsAdmin() {
 
   const [teamForm, setTeamForm] = useState({ name: '', color: '', otsGroupId: '' });
   const [leaderForm, setLeaderForm] = useState({}); // teamId -> {username, password}
-  const [eventForm, setEventForm] = useState({
+  const emptyEventForm = {
     name: '', validFrom: '', validUntil: '', playerAccessMode: 'individual', accountCleanup: 'deactivate',
-  });
+    membershipLeadHours: 4, registrationCodeId: '',
+  };
+  const [eventForm, setEventForm] = useState(emptyEventForm);
+  // Membership settings of the opened event (saved with the button next to them)
+  const [eventSettings, setEventSettings] = useState({ membershipLeadHours: 4, registrationCodeId: '' });
   const [openLinksFor, setOpenLinksFor] = useState(null);
   const [links, setLinks] = useState([]);
   const [linkForm, setLinkForm] = useState({ teamId: '', role: 'leader', onboardingCodeId: '', direction: 'BOTH' });
@@ -122,10 +126,20 @@ export default function EventsAdmin() {
     if (canViewCodes) onboardingCodesAPI.getAll({ per_page: 1000 }).then((r) => setCodes(r.data.onboardingCodes || r.data.codes || r.data || [])).catch(() => {});
   }, [reload, canViewGroups, canViewCodes]);
 
+  // OTS could not follow every event membership yet: the event job retries within ~15 minutes
+  const notifyMemberships = (data) => {
+    if (data?.membershipsFailed > 0) {
+      showWarning(t('events.membershipsFailed', { failed: data.membershipsFailed }), 12000);
+    } else if (data?.groupsPending) {
+      showWarning(t('events.groupsPending'), 12000);
+    }
+  };
+
   const call = async (fn, after) => {
     setError('');
     try {
       const res = await fn();
+      notifyMemberships(res?.data);
       if (after) after(res);
       await reload();
     } catch (e) {
@@ -165,9 +179,18 @@ export default function EventsAdmin() {
       validUntil: eventForm.validUntil || null,
       playerAccessMode: eventForm.playerAccessMode,
       accountCleanup: eventForm.accountCleanup,
+      membershipLeadHours: Number(eventForm.membershipLeadHours),
+      registrationCodeId: eventForm.registrationCodeId ? Number(eventForm.registrationCodeId) : null,
     }),
-    () => setEventForm({ name: '', validFrom: '', validUntil: '', playerAccessMode: 'individual', accountCleanup: 'deactivate' }),
+    () => setEventForm(emptyEventForm),
   );
+
+  const leadHoursValid = (value) => /^\d+$/.test(String(value)) && Number(value) <= 168;
+
+  const saveEventSettings = () => call(() => eventsAPI.updateEvent(openLinksFor, {
+    membershipLeadHours: Number(eventSettings.membershipLeadHours),
+    registrationCodeId: eventSettings.registrationCodeId ? Number(eventSettings.registrationCodeId) : null,
+  }));
 
   // Refetch only the link list (keeps newLink / printSheet).
   const loadLinks = async (eventId) => {
@@ -271,6 +294,8 @@ export default function EventsAdmin() {
   };
 
   const openLinks = async (eventId) => {
+    const ev = events.find((x) => x.id === eventId);
+    setEventSettings({ membershipLeadHours: ev?.membershipLeadHours ?? 4, registrationCodeId: ev?.registrationCodeId ?? '' });
     setOpenLinksFor(eventId);
     setNotice('');
     setLinkRemaining({});
@@ -324,7 +349,9 @@ export default function EventsAdmin() {
 
   const createLink = () => {
     const payload = { teamId: Number(linkForm.teamId), role: linkForm.role, direction: linkForm.direction };
-    if (linkForm.role === 'player' && linkForm.onboardingCodeId) payload.onboardingCodeId = Number(linkForm.onboardingCodeId);
+    if (linkForm.role === 'player' && linkForm.onboardingCodeId && openEvent?.playerAccessMode !== 'individual') {
+      payload.onboardingCodeId = Number(linkForm.onboardingCodeId);
+    }
     call(
       () => eventsAPI.createLink(openLinksFor, payload),
       (res) => { addGenerated(res.data); notifyHq(res.data); },
@@ -424,7 +451,7 @@ export default function EventsAdmin() {
         <div className="events-form-row">
           <input placeholder={t('events.eventName')} value={eventForm.name} onChange={(e) => setEventForm({ ...eventForm, name: e.target.value })} />
           <label>{t('events.validFrom')}<input type="datetime-local" value={eventForm.validFrom} onChange={(e) => setEventForm({ ...eventForm, validFrom: e.target.value })} /></label>
-          <label>{t('events.validUntil')}<input type="datetime-local" value={eventForm.validUntil} onChange={(e) => setEventForm({ ...eventForm, validUntil: e.target.value })} /></label>
+          <label>{t('events.validUntil')} *<input type="datetime-local" required value={eventForm.validUntil} onChange={(e) => setEventForm({ ...eventForm, validUntil: e.target.value })} /></label>
           <select value={eventForm.playerAccessMode} onChange={(e) => setEventForm({ ...eventForm, playerAccessMode: e.target.value })}>
             <option value="individual">{t('events.modeIndividual')}</option>
             <option value="shared">{t('events.modeShared')}</option>
@@ -433,12 +460,24 @@ export default function EventsAdmin() {
             <option value="deactivate">{t('events.cleanupDeactivate')}</option>
             <option value="delete">{t('events.cleanupDelete')}</option>
           </select>
-          <button className="btn btn-sm btn-primary" onClick={createEvent} disabled={!eventForm.name || (eventForm.playerAccessMode === 'shared' && !eventForm.validUntil)}>{t('events.addEvent')}</button>
+          <label title={t('events.membershipLeadHoursHint')}>{t('events.membershipLeadHours')}
+            <input type="number" min={0} max={168} step={1} value={eventForm.membershipLeadHours} onChange={(e) => setEventForm({ ...eventForm, membershipLeadHours: e.target.value })} />
+          </label>
+          {eventForm.playerAccessMode === 'individual' && (
+            <label>{t('events.registrationCode')}
+              <select value={eventForm.registrationCodeId} onChange={(e) => setEventForm({ ...eventForm, registrationCodeId: e.target.value })}>
+                <option value="">{t('events.noCode')}</option>
+                {codes.map((c) => <option key={c.id} value={c.id}>{c.name || c.onboardingCode}</option>)}
+              </select>
+            </label>
+          )}
+          <button className="btn btn-sm btn-primary" onClick={createEvent} disabled={!eventForm.name || !eventForm.validUntil || !leadHoursValid(eventForm.membershipLeadHours)}>{t('events.addEvent')}</button>
         </div>
         )}
-        {canEdit && eventForm.playerAccessMode === 'shared' && !eventForm.validUntil && (
-          <p className="events-hint">{t('events.sharedNeedsEnd')}</p>
+        {canEdit && !eventForm.validUntil && (
+          <p className="events-hint">{t('events.validUntilRequired')}</p>
         )}
+        {canEdit && <p className="events-hint">{t('events.membershipLeadHoursHint')}</p>}
         <div className="admin-table-container">
           <table className="admin-table">
             <thead><tr><th>{t('events.eventName')}</th><th>{t('events.validUntil')}</th><th>{t('events.playerMode')}</th><th>{t('events.cleanup')}</th><th></th></tr></thead>
@@ -516,6 +555,42 @@ export default function EventsAdmin() {
           </div>
           <p className="events-hint">{t('events.organizerHint')}</p>
           {openEvent?.playerAccessMode === 'individual' && <p className="events-hint">{t('events.organizerIndividualHint')}</p>}
+          <div className="events-form-row">
+            <label>{t('events.membershipLeadHours')}
+              <input
+                type="number"
+                min={0}
+                max={168}
+                step={1}
+                disabled={!canEdit}
+                value={eventSettings.membershipLeadHours}
+                onChange={(e) => setEventSettings({ ...eventSettings, membershipLeadHours: e.target.value })}
+              />
+            </label>
+            {openEvent?.playerAccessMode === 'individual' && (
+              <label>{t('events.registrationCode')}
+                <select
+                  disabled={!canEdit}
+                  value={eventSettings.registrationCodeId}
+                  onChange={(e) => setEventSettings({ ...eventSettings, registrationCodeId: e.target.value })}
+                >
+                  <option value="">{t('events.noCode')}</option>
+                  {/* The current code stays selectable even when the code list is not visible to this admin */}
+                  {openEvent?.registrationCode && !codes.some((c) => c.id === openEvent.registrationCodeId) && (
+                    <option value={openEvent.registrationCodeId}>{openEvent.registrationCode.name || openEvent.registrationCode.onboardingCode || `#${openEvent.registrationCodeId}`}</option>
+                  )}
+                  {codes.map((c) => <option key={c.id} value={c.id}>{c.name || c.onboardingCode}</option>)}
+                </select>
+              </label>
+            )}
+            {canEdit && (
+              <button type="button" className="btn btn-sm btn-primary" onClick={saveEventSettings} disabled={!leadHoursValid(eventSettings.membershipLeadHours)}>
+                {t('common.save')}
+              </button>
+            )}
+          </div>
+          <p className="events-hint">{t('events.membershipLeadHoursHint')}</p>
+          {openEvent?.playerAccessMode === 'individual' && <p className="events-hint">{t('events.registrationCodeHint')}</p>}
           {newLink && (
             <div className="events-new-link">
               <strong>{newLink.retrievable ? t('events.linkCreated') : t('events.linkOnce')}</strong>
@@ -532,7 +607,7 @@ export default function EventsAdmin() {
               <option value="leader">{t('events.roleLeader')}</option>
               <option value="player">{t('events.rolePlayer')}</option>
             </select>
-            {linkForm.role === 'player' && (
+            {linkForm.role === 'player' && openEvent?.playerAccessMode !== 'individual' && (
               <select value={linkForm.onboardingCodeId} onChange={(e) => setLinkForm({ ...linkForm, onboardingCodeId: e.target.value })}>
                 <option value="">{t('events.noCode')}</option>
                 {codes.map((c) => <option key={c.id} value={c.id}>{c.name || c.onboardingCode}</option>)}
@@ -570,7 +645,12 @@ export default function EventsAdmin() {
                         </>
                       ) : t((LINK_DIRECTIONS.find(([value]) => value === l.direction) || LINK_DIRECTIONS[0])[1])}
                     </td>
-                    <td>{l.onboardingCode?.name || l.onboardingCode?.onboardingCode || '-'}</td>
+                    <td>
+                      {l.onboardingCode?.name || l.onboardingCode?.onboardingCode || '-'}
+                      {l.legacyOnboardingCode && (
+                        <span className="badge badge-warning" style={{ marginLeft: '0.5rem' }} title={t('events.legacyCodeHint')}>{t('events.legacyCode')}</span>
+                      )}
+                    </td>
                     <td>v{l.tokenVersion}</td>
                     <td>
                       <div className="table-actions">
@@ -730,7 +810,8 @@ export default function EventsAdmin() {
                       {!a.parked && a.team && a.team.id === hqTeamId && <span className="badge badge-primary" style={{ marginLeft: '0.5rem' }}>{t('events.hqBadge')}</span>}
                     </td>
                     <td>
-                      {a.legacy ? t('events.accountLegacy') : (a.parked ? t('events.accountParked') : t('events.accountActive'))}
+                      {a.legacy ? t('events.accountLegacy') : (a.parked ? t(a.team ? 'events.accountParked' : 'events.accountNoTeam') : t('events.accountActive'))}
+                      {a.mode === 'individual' && <span className="badge badge-secondary" style={{ marginLeft: '0.5rem' }}>{t('events.accountIndividual')}</span>}
                       {a.role === 'leader' && <span className="badge badge-primary" style={{ marginLeft: '0.5rem' }}>{t('events.accountLeader')}</span>}
                       {a.leaderName && <div className="events-hint">{t('events.enrolledBy', { name: a.leaderName })}</div>}
                     </td>
@@ -745,9 +826,9 @@ export default function EventsAdmin() {
                               onChange={(e) => moveAccount(a, e.target.value)}
                             >
                               <option value="">{t('events.parkNoTeam')}</option>
-                              {teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.id === hqTeamId ? `${tm.name} (${t('events.hqBadge')})` : tm.name}</option>)}
+                              {teams.filter((tm) => tm.id === a.team?.id || links.some((l) => l.eventTeamId === tm.id)).map((tm) => <option key={tm.id} value={tm.id}>{tm.id === hqTeamId ? `${tm.name} (${t('events.hqBadge')})` : tm.name}</option>)}
                             </select>
-                            <button className="btn btn-sm btn-danger" onClick={() => closeAccount(a)}>{t('events.closeAccount')}</button>
+                            {a.mode === 'device' && <button className="btn btn-sm btn-danger" onClick={() => closeAccount(a)}>{t('events.closeAccount')}</button>}
                           </div>
                         )}
                       </td>

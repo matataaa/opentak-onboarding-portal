@@ -530,7 +530,9 @@ def test_individual_mode_untouched(client, ots, db):
     event = _event(db, mode='individual')
     team, link = _team_link(db, event)
     r = client.post('/api/v1/events/join/' + TOKEN + 'A')
-    assert r.status_code == 409  # no onboarding code configured, as before
+    # anonymous: log in first (players register with the event's registration code)
+    assert r.status_code == 200 and r.get_json()['loginRequired'] is True
+    assert 'registerPath' not in r.get_json()
     assert ots.users == [] and EventSessionModel.query.count() == 0
 
 

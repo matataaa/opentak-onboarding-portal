@@ -529,7 +529,6 @@
     "validUntil": "Endet um",
     "modeIndividual": "Spieler: individuelle Konten",
     "modeShared": "Spieler: ein Konto pro Gerät",
-    "sharedNeedsEnd": "Der gemeinsame Modus braucht eine Endzeit (gültig bis), damit Gerätekonten ablaufen können.",
     "cleanupDeactivate": "Aufräumen: deaktivieren",
     "cleanupDelete": "Aufräumen: löschen",
     "addEvent": "Event hinzufügen",
@@ -634,7 +633,18 @@
     "teamLeaderSourceAdmin": "Administrator",
     "teamLeaderSourceLink": "Leiterlink",
     "leaderSessionAccount": "Eigenes Konto: {{username}}",
-    "leaderSessionAccountRevokeConfirm": "{{name}} als Teamleiter entfernen? Der Zugang zur Teamseite endet sofort; die von dieser Person angemeldeten Geräte bleiben offen."
+    "leaderSessionAccountRevokeConfirm": "{{name}} als Teamleiter entfernen? Der Zugang zur Teamseite endet sofort; die von dieser Person angemeldeten Geräte bleiben offen.",
+    "membershipsFailed": "Die OpenTAK-Server-Gruppen von {{failed}} Event-Teilnehmer(n) konnten noch nicht aktualisiert werden; dies wird innerhalb von etwa 15 Minuten automatisch erneut versucht.",
+    "groupsPending": "Die OpenTAK-Server-Gruppen konnten noch nicht aktualisiert werden; dies wird innerhalb von etwa 15 Minuten automatisch erneut versucht.",
+    "validUntilRequired": "Jedes Event braucht eine Endzeit (endet um): Gerätekonten und Teammitgliedschaften enden damit.",
+    "membershipLeadHours": "Gruppen vor Beginn (Stunden)",
+    "membershipLeadHoursHint": "Leiter und Spieler werden so viele Stunden (0-168) vor Beginn des Events in ihre Teamgruppen aufgenommen und bei Ende wieder entfernt.",
+    "registrationCode": "Registrierungscode",
+    "registrationCodeHint": "Spieler registrieren sich mit diesem eventweiten Code und erhalten ihr Team beim Event: indem sie den Spielerlink ihres Teams angemeldet öffnen, oder über ihren Teamleiter. Der Code darf keine Teamgruppe dieses Events enthalten.",
+    "legacyCode": "Alter Ablauf",
+    "legacyCodeHint": "Dieser Spielerlink hat noch einen eigenen Onboarding-Code (alter Ablauf). Neue Spieler sollten sich stattdessen mit dem Registrierungscode des Events registrieren.",
+    "accountNoTeam": "Noch kein Team",
+    "accountIndividual": "Spielerkonto"
   },
   "eventsMyTeam": {
     "chooseTeam": "Wähle dein Team",
@@ -674,7 +684,13 @@
     "addConfirm": "Dieses Gerät zu deinem Team hinzufügen?",
     "actionFailed": "Die Änderung konnte nicht durchgeführt werden.",
     "leaderName": "Leiter: {{name}}",
-    "enrolledBy": "Angemeldet von {{name}}"
+    "enrolledBy": "Angemeldet von {{name}}",
+    "individualHint": "Spieler öffnen diesen Link, während sie mit ihrem eigenen Konto angemeldet sind, um deinem Team beizutreten. Spieler ohne Team kannst du auch über die Liste unten hinzufügen.",
+    "statusNoTeam": "Noch kein Team",
+    "playerAccount": "Spielerkonto",
+    "removePlayerConfirm": "Diesen Spieler aus deinem Team entfernen? Er wird geparkt: Er sieht niemanden mehr und niemand sieht ihn.",
+    "movePlayerConfirm": "Diesen Spieler in ein anderes Team verschieben? Er verlässt dein Team.",
+    "addPlayerConfirm": "Diesen Spieler zu deinem Team hinzufügen?"
   },
   "eventsShared": {
     "openInAtak": "In ATAK öffnen",
@@ -693,7 +709,22 @@
     "noEnrollment": "Derzeit ist kein Enrollment verfügbar.",
     "leaderNameLabel": "Dein Name",
     "leaderNameHint": "Für die Organisatoren sichtbar, damit sie sehen, wer den Leiterzugang nutzt.",
-    "leaderJoin": "Weiter"
+    "leaderJoin": "Weiter",
+    "otherTeam": "Du bist bereits in einem anderen Team dieses Events. Bitte deinen Teamleiter, dich zu verschieben.",
+    "eventLeader": "Du bist Teamleiter in diesem Event und kannst daher keinem Team als Spieler beitreten.",
+    "parked": "Dein Teamleiter hat dich aus deinem Team genommen. Bitte deinen Teamleiter, dich wieder hinzuzufügen.",
+    "noOtsAccount": "Dein Konto hat noch kein OpenTAK-Server-Konto. Lege zuerst ein Passwort fest und scanne dann den Teamcode erneut.",
+    "accountExpired": "Dein Konto ist abgelaufen. Bitte einen Organisator, es zu verlängern.",
+    "impersonating": "Nicht möglich, während du als anderer Benutzer angemeldet bist. Verschiebe Spieler in der Kontenliste des Events.",
+    "teamUnusable": "Dieses Team hat noch keine nutzbare OpenTAK-Server-Gruppe. Frage einen Organisator.",
+    "loginToJoin": "Melde dich an, um Team {{team}} von {{event}} beizutreten.",
+    "logIn": "Anmelden",
+    "register": "Registrieren",
+    "registerThenScan": "Noch kein Konto? Registriere dich zuerst und öffne diesen Link dann erneut, während du angemeldet bist.",
+    "assigned": "Du bist in Team {{team}} von {{event}}.",
+    "assignedHint": "Deine TAK-App übernimmt das Team, sobald sie sich neu verbindet (neu starten oder die Verbindung aus- und einschalten).",
+    "toDashboard": "Zum Dashboard",
+    "switchAccount": "Du bist mit einer geteilten Leiter- oder Kiosk-Sitzung angemeldet. Melde dich zuerst ab, öffne diesen Link dann erneut und melde dich mit deinem eigenen Konto an."
   },
   "admin": {
     "dashboard": {
@@ -773,7 +804,8 @@
       "userNotCreated": "Der Benutzer wurde nicht erstellt.",
       "otsMayDiffer": "OpenTAK Server und das Portal können abweichen: Prüfen Sie dieses Konto in OpenTAK Server.",
       "failedDelete": "Benutzer konnte nicht gelöscht werden",
-      "pageInfo": "Seite {{page}} von {{totalPages}} ({{total}} gesamt)"
+      "pageInfo": "Seite {{page}} von {{totalPages}} ({{total}} gesamt)",
+      "keptForEvent": "Bleiben im OpenTAK Server bis zum Ende des Events, weil ein Event sie noch braucht: {{groups}}."
     },
     "roles": {
       "title": "Rollenverwaltung",
@@ -933,7 +965,8 @@
       "skipReason_incomplete": "OTS hat eine unvollständige Gruppenliste geliefert",
       "skipReason_empty": "OTS hat keine Gruppen geliefert",
       "skipReason_malformed": "OTS hat eine unerwartete Gruppenliste geliefert",
-      "skipReason_invalid": "OTS hat eine ungültige Gruppenliste geliefert"
+      "skipReason_invalid": "OTS hat eine ungültige Gruppenliste geliefert",
+      "keptForEvent": "Bleibt im OpenTAK Server bis zum Ende des Events, weil ein Event es noch braucht: {{sides}}."
     },
     "onboardingCodes": {
       "title": "Onboarding-Codes-Verwaltung",
@@ -1435,7 +1468,7 @@
         },
         "events_enabled": {
           "label": "Events-Modul",
-          "description": "Events-Modul aktivieren (Teams, Events und Zugangslinks). Wenn deaktiviert, sind das Events-Verwaltungsmodul und alle Event-Links nicht verfügbar."
+          "description": "Events-Modul aktivieren (Teams, Events und Zugangslinks). Wenn deaktiviert, sind das Events-Verwaltungsmodul und alle Event-Links nicht verfügbar, und die Event-Gruppenmitgliedschaften von Leitern und Spielern werden innerhalb von etwa 15 Minuten im OpenTAK Server entfernt."
         },
         "meshtastic_enabled": {
           "label": "Meshtastic-Modul",

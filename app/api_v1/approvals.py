@@ -239,6 +239,8 @@ def approve_pending(pending_id):
         pending.approved_at = datetime.now()
 
         db.session.commit()
+        from app.api_v1.events import apply_registration_memberships
+        apply_registration_memberships(pending.username)
 
         # Delete pending registration
         PendingRegistrationModel.delete_by_id(pending.id)
