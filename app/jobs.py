@@ -5,7 +5,9 @@ from flask import current_app
 from app.ots import otsClient, delete_user_if_present
 from app.rbac import has_privileged_role, is_service_account
 from app.settings import MAIL_ENABLED
-from app.services.event_team_colors import sync_event_team_colors, remove_event_colors_for_username, read_profiles
+from app.services.event_team_colors import (
+    sync_event_team_colors, remove_event_colors_for_username, read_profiles, user_event_colors, remove_ended_event_colors,
+)
 import json
 import os
 import shutil
@@ -41,11 +43,14 @@ def remove_expired_accounts():
                 # found before OTS is touched; then OTS, then commit. A failure keeps
                 # the user and is retried next night.
                 from app.api_v1.events import remove_user_event_memberships, remove_user_leader_designations
+                event_colors = user_event_colors(user)
                 remove_user_leader_designations(user.id)
                 remove_user_event_memberships(user)
                 UserModel.clear_references(user.id)
                 db.session.delete(user)
                 db.session.flush()
+                # Best effort, while OTS still has the user's devices; never blocks the delete
+                remove_ended_event_colors(username, event_colors)
                 delete_user_if_present(otsClient, username)
                 db.session.commit()
                 print(f"Removed expired user {username}")

@@ -397,6 +397,7 @@ def test_expired_account_job_with_designations(app, client, db, ots, pw, admin, 
     victim.expiryDate = datetime.datetime.now() - datetime.timedelta(days=1)
     db.session.commit()
     ots.users.append((victim.username, ['user']))
+    _red_leader_eud(ots, victim.username)
     SystemSettingsModel.set_setting('remove_expired_accounts_enabled', True)
     monkeypatch.setattr(scheduler, 'app', app, raising=False)
     try:
@@ -406,6 +407,7 @@ def test_expired_account_job_with_designations(app, client, db, ots, pw, admin, 
     db.session.expire_all()
     assert UserModel.query.filter_by(username='personalexpired').first() is None
     assert EventTeamLeaderModel.query.count() == 0
+    assert ots.profiles == {}  # the leader colour went with the user
 
 
 def test_event_and_team_delete_with_designations(client, db, pw, admin):
@@ -529,3 +531,61 @@ def test_team_leader_candidates_are_capped(client, db, pw, admin):
         db.session.rollback()
         UserModel.query.filter(UserModel.username.like('capuser%')).delete(synchronize_session=False)
         db.session.commit()
+
+
+# ---- team colours of personal leaders ----------------------------------------------
+def _red_leader_eud(ots, username):
+    ots.euds = [{'uid': 'pl1', 'username': username}]
+    ots.profiles = {('locationTeam', 'pl1'): 'Red', ('atakRoleType', 'pl1'): 'Team Lead'}
+
+
+def test_designation_delete_removes_colour_and_survives_ots_error(client, db, ots, pw, admin):
+    w = pw
+    for fail in (False, True):
+        r = _designate(client, admin, w, w['a'])
+        assert r.status_code == 201, r.get_json()
+        _red_leader_eud(ots, 'personalanna')
+        ots.fail_profile_delete = fail
+        r = client.delete('%s/%d/team-leaders/%d' % (API, w['eid'], r.get_json()['id']), headers=admin)
+        ots.fail_profile_delete = False
+        assert r.status_code == 200, r.get_json()
+        assert EventTeamLeaderModel.query.count() == 0
+        assert (ots.profiles == {}) is not fail
+
+
+def test_user_delete_removes_colours_best_effort(client, db, ots, pw, admin, monkeypatch):
+    w = pw
+    monkeypatch.setattr(users_mod, 'OTSClient', lambda *a, **k: MagicMock())
+    for name, fail in (('personalvictim', False), ('personalvictim2', True)):
+        victim = _user(db, name)
+        assert _designate(client, admin, w, w['a'], victim).status_code == 201
+        _red_leader_eud(ots, name)
+        ots.fail_euds = fail
+        r = client.delete('/api/v1/users/%d' % victim.id, headers=_headers(db, 'pluseradmin', 'user_admin'))
+        ots.fail_euds = False
+        assert r.status_code == 200, r.get_json()
+        assert UserModel.query.filter_by(username=name).first() is None
+        assert (ots.profiles == {}) is not fail
+
+
+def test_event_deactivation_removes_designation_colours(client, db, ots, pw, admin):
+    w = pw
+    assert _designate(client, admin, w, w['a']).status_code == 201
+    _red_leader_eud(ots, 'personalanna')
+    r = client.put('%s/%d' % (API, w['eid']), headers=admin, json={'active': False})
+    assert r.status_code == 200, r.get_json()
+    assert ots.profiles == {}
+    assert EventTeamLeaderModel.query.count() == 1  # the designation itself stays
+
+
+def test_event_delete_after_end_removes_designation_colours(client, db, ots, pw, admin):
+    w = pw
+    assert _designate(client, admin, w, w['a']).status_code == 201
+    now = datetime.datetime.now()
+    w['event'].validFrom, w['event'].validUntil = now - datetime.timedelta(hours=5), now - datetime.timedelta(hours=2)
+    EventGroupGrantModel.query.delete()  # as if the membership cleanup ran
+    db.session.commit()
+    _red_leader_eud(ots, 'personalanna')
+    r = client.delete('%s/%d' % (API, w['eid']), headers=admin)
+    assert r.status_code == 200, r.get_json()
+    assert ots.profiles == {}

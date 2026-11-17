@@ -602,6 +602,7 @@ def update_event(event_id):
         if organizer_id not in {t.id for t in _event_team_options(event)}:
             return jsonify({'error': 'organizerTeamId must be a team with a link in this event and a usable OTS group'}), 400
 
+    was_active = event.active
     try:
         if 'name' in data:
             if not data['name']:
@@ -638,7 +639,13 @@ def update_event(event_id):
     except ValueError:
         return jsonify({'error': 'Invalid date format'}), 400
 
+    ended_colors = {}
+    if was_active and not event.active:
+        # Collected now: the designations stay, but their colours end with the event
+        from app.services.event_team_colors import designation_colors  # lazy: circular import
+        ended_colors = designation_colors(EventTeamLeaderModel.query.filter_by(eventId=event.id).all())
     db.session.commit()
+    _remove_designation_colors(ended_colors)
     body = _event_to_dict(event)
     if 'organizerTeamId' in data or 'organizerDirection' in data:
         # Live for the open device accounts of the old and new organizer team;
@@ -664,6 +671,8 @@ def delete_event(event_id):
     if EventGroupGrantModel.query.filter_by(eventId=event_id).count():
         return jsonify({'error': 'Event still has OTS group memberships of its members; end the event first (set its end time to now or earlier), wait for the membership cleanup to run, then delete it'}), 409
     # FKs do not cascade: remove children explicitly, in one transaction.
+    from app.services.event_team_colors import designation_colors  # lazy: circular import
+    ended_colors = designation_colors(EventTeamLeaderModel.query.filter_by(eventId=event_id).all())
     _delete_closed_sessions(eventId=event_id)
     _detach_sessions_from_links(EventLinkModel.eventId == event_id)
     EventTeamLeaderModel.query.filter_by(eventId=event_id).delete(synchronize_session=False)
@@ -671,6 +680,8 @@ def delete_event(event_id):
     EventLinkModel.query.filter_by(eventId=event_id).delete(synchronize_session=False)
     db.session.delete(event)
     db.session.commit()
+    # The designations are gone, so the colour sync cannot find their colours any more
+    _remove_designation_colors(ended_colors)
     return jsonify({'message': 'Event deleted'}), 200
 
 
@@ -1033,13 +1044,33 @@ def _ensure_account_leader_session(designation):
 
 
 def _end_designation(event_id, team_id, user_id, revoked_by=None):
-    """Remove a personal leader designation and revoke its open ledger rows (caller commits)."""
+    """Remove a personal leader designation and revoke its open ledger rows (caller commits).
+
+    The team colour it gave the leader's devices is removed at once, best effort
+    (the row is gone, so the colour sync cannot find it later); an OTS failure
+    never stops the revocation."""
+    from app.services.event_team_colors import designation_colors, remove_ended_event_colors  # lazy: circular import
+    colors = designation_colors(EventTeamLeaderModel.query.filter_by(
+        eventId=event_id, eventTeamId=team_id, userId=user_id).all())
     EventTeamLeaderModel.query.filter_by(eventId=event_id, eventTeamId=team_id, userId=user_id).delete(
         synchronize_session=False)
     EventLeaderSessionModel.query.filter_by(
         eventId=event_id, eventTeamId=team_id, userId=user_id, revokedAt=None).update(
         {'revokedAt': datetime.now(), 'revokedBy': revoked_by if revoked_by is not None else _actor_id()},
         synchronize_session=False)
+    for username, pairs in colors.items():
+        remove_ended_event_colors(username, pairs)
+
+
+def _remove_designation_colors(colors):
+    """After a committed change ended designations (event deactivated or deleted):
+    remove their team colours, best effort; a failure is logged, the change stands."""
+    from app.services.event_team_colors import remove_ended_event_colors  # lazy: circular import
+    for username, pairs in sorted(colors.items()):
+        try:
+            remove_ended_event_colors(username, pairs)
+        except Exception:
+            current_app.logger.exception('Removing the event colours of %s failed', username)
 
 
 def remove_user_leader_designations(user_id, revoked_by=None):

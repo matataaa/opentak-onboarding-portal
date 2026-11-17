@@ -649,11 +649,15 @@ def delete_user(user_id):
     try:
         # Personal event leader designations and event memberships reference the user (committed with the delete)
         from app.api_v1.events import remove_user_event_memberships, remove_user_leader_designations
+        from app.services.event_team_colors import user_event_colors, remove_ended_event_colors
+        event_colors = user_event_colors(user)
         remove_user_leader_designations(user_id, int(get_jwt_identity()))
         remove_user_event_memberships(user)
         UserModel.clear_references(user_id)
         db.session.delete(user)
         db.session.flush()
+        # Best effort, while OTS still has the user's devices; never blocks the delete
+        remove_ended_event_colors(username, event_colors)
 
         message = f'User {username} deleted from both OTS and the local database'
         try:
