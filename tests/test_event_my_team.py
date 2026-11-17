@@ -271,6 +271,26 @@ def test_individual_mode(client, db, strong_key, world, ots):
     assert ots.atak_calls == []
 
 
+def test_event_times_and_hq_flag(client, db, strong_key, world):
+    w = world
+    d = client.get('/api/v1/events/my-team', headers=_leader_headers(w['la'], w['ta'], w['event'])).get_json()
+    assert d['event']['validFrom'] == w['event'].validFrom.isoformat()
+    assert d['event']['validUntil'] == w['event'].validUntil.isoformat()
+    assert d['team']['hq'] is False
+    w['event'].organizerTeamId = w['ta'].id
+    db.session.commit()
+    d = client.get('/api/v1/events/my-team', headers=_leader_headers(w['la'], w['ta'], w['event'])).get_json()
+    assert d['team']['hq'] is True
+    # only the organizer team is HQ
+    d = client.get('/api/v1/events/my-team', headers=_leader_headers(w['lb'], w['tb'], w['event'])).get_json()
+    assert d['team']['hq'] is False
+    w['event'].organizerTeamId = None
+    w['event'].validFrom = None
+    db.session.commit()
+    d = client.get('/api/v1/events/my-team', headers=_leader_headers(w['la'], w['ta'], w['event'])).get_json()
+    assert d['event']['validFrom'] is None
+
+
 def test_shared_enrollment(client, strong_key, world, ots):
     w = world
     h = _leader_headers(w['la'], w['ta'], w['event'])

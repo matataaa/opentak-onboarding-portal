@@ -53,18 +53,18 @@ def test_list_shows_all_teams_parked_legacy_not_other_event(client, db, ots, wor
     r = client.get(BASE, headers=w['h'])
     assert r.status_code == 200
     d = r.get_json()
-    by = {x['otsUsername']: x for x in d['accounts']}
-    assert set(by) == {'evt1_own00000', 'evt1_oth00000', 'evt1_par00000', 'evt1_leg00000'}
-    assert by['evt1_own00000']['inMyTeam'] is True
-    assert by['evt1_oth00000']['inMyTeam'] is False
-    assert by['evt1_par00000']['parked'] is True and by['evt1_par00000']['inMyTeam'] is False
-    assert by['evt1_leg00000']['legacy'] is True and by['evt1_leg00000']['inMyTeam'] is False
+    by = {x['id']: x for x in d['accounts']}
+    assert set(by) == {own.id, oth.id, par.id, leg.id}
+    assert by[own.id]['inMyTeam'] is True and by[own.id]['otsUsername'] == 'evt1_own00000'
+    assert by[oth.id]['inMyTeam'] is False
+    assert by[par.id]['parked'] is True and by[par.id]['inMyTeam'] is False
+    assert by[leg.id]['legacy'] is True and by[leg.id]['inMyTeam'] is False
     assert d['myTeamId'] == w['a'].id
     assert {t['id'] for t in d['teams']} == {w['a'].id, w['b'].id, w['c'].id}
     assert 'eudsAvailable' in d
     _assert_no_secrets(d, w)
     # other teams' active rows: no uid / lastSeen / link id
-    assert 'eventLinkId' not in by['evt1_oth00000']
+    assert 'eventLinkId' not in by[oth.id]
 
 
 def _assert_no_secrets(body, w):
@@ -107,18 +107,32 @@ def test_pull_from_other_team_forbidden(client, db, ots, world):
     assert ots.calls == []
 
 
-def test_list_minimises_other_team_euds(client, db, ots, world, monkeypatch):
+def test_list_minimises_rows_outside_own_team(client, db, ots, world, monkeypatch):
     w = world
-    _account(db, ots, w, 'evt1_own00000', team=w['a'])
-    _account(db, ots, w, 'evt1_oth00000', team=w['b'])
-    _account(db, ots, w, 'evt1_par00000', team=w['b'], parked=True)
-    eud = lambda c: [{'callsign': c, 'uid': 'uid-' + c, 'lastSeen': '2026-01-01T00:00:00'}]
+    own = _account(db, ots, w, 'evt1_own00000', team=w['a'])
+    oth = _account(db, ots, w, 'evt1_oth00000', team=w['b'])
+    par = _account(db, ots, w, 'evt1_par00000', team=w['b'], parked=True)
+    leg = _account(db, ots, w, 'evt1_leg00000', team=w['c'], mode='shared')
+    eud = lambda c: [{'callsign': c, 'uid': 'uid-' + c, 'lastSeen': '2026-01-01T00:00:00Z'}]
     monkeypatch.setattr(events_mod, '_read_eud_index', lambda names: {
-        'evt1_own00000': eud('OWN'), 'evt1_oth00000': eud('OTH'), 'evt1_par00000': eud('PAR')})
-    by = {x['otsUsername']: x for x in client.get(BASE, headers=w['h']).get_json()['accounts']}
-    assert by['evt1_oth00000']['euds'] == [{'callsign': 'OTH'}]
-    assert by['evt1_own00000']['euds'][0]['uid'] == 'uid-OWN'
-    assert by['evt1_par00000']['euds'][0]['uid'] == 'uid-PAR'
+        'evt1_own00000': eud('OWN'), 'evt1_oth00000': eud('OTH'), 'evt1_par00000': eud('PAR'),
+        'evt1_leg00000': eud('LEG')})
+    r = client.get(BASE, headers=w['h'])
+    by = {x['id']: x for x in r.get_json()['accounts']}
+    # own team: full details
+    assert by[own.id]['otsUsername'] == 'evt1_own00000'
+    assert by[own.id]['euds'] == eud('OWN')
+    assert 'expiresAt' in by[own.id]
+    # device accounts have no portal callsign
+    assert all(row['callsign'] is None for row in by.values())
+    # other team, parked and legacy: callsigns only
+    for s, callsign in ((oth, 'OTH'), (par, 'PAR'), (leg, 'LEG')):
+        row = by[s.id]
+        assert row['euds'] == [{'callsign': callsign}]
+        assert 'otsUsername' not in row and 'expiresAt' not in row and row['leaderName'] is None
+    text = r.get_data(as_text=True)
+    for name in ('evt1_oth00000', 'evt1_par00000', 'evt1_leg00000', 'uid-OTH', 'uid-PAR', 'uid-LEG'):
+        assert name not in text
 
 
 def test_move_response_has_no_link_id(client, db, ots, world):

@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Link, Navigate, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { eventsAPI } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
@@ -9,10 +9,15 @@ import EnrollmentLink from '../components/EnrollmentLink';
 import { formatDateTime, useDateFormat } from '../utils/formatDate';
 import './EventsMyTeam.css';
 
+// Latest EUD lastSeen of an account (OTS sends UTC), or null
+const lastSeenOf = (account) => (account.euds || []).map((e) => e.lastSeen).filter(Boolean)
+  .reduce((latest, value) => (!latest || Date.parse(value) > Date.parse(latest) ? value : latest), null);
+
 export default function EventsMyTeam() {
   const { t } = useTranslation();
   const dateFormat = useDateFormat();
-  const { permissions, leaderDesignations, loading: authLoading } = useAuth();
+  const { user, logout, permissions, leaderDesignations, loading: authLoading } = useAuth();
+  const navigate = useNavigate();
   // Shared leader session (scope from the token) or personal leader (own account)
   const isLeaderSessionUser = permissions.roles.includes('event_leader');
   const [searchParams] = useSearchParams();
@@ -28,6 +33,12 @@ export default function EventsMyTeam() {
   const [copied, setCopied] = useState(false);
   const [forLeader, setForLeader] = useState(false);
   const queryClient = useQueryClient();
+  // Re-render every minute so the event time line stays current
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60000);
+    return () => clearInterval(timer);
+  }, []);
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['eventsMyTeam', ...scopeKey],
@@ -55,6 +66,35 @@ export default function EventsMyTeam() {
     const key = account.mode === 'individual' ? confirmKey.replace(/Confirm$/, 'PlayerConfirm') : confirmKey;
     if (!window.confirm(t(key))) return;
     moveAccount.mutate({ sessionId: account.id, teamId });
+  };
+
+  const handleOwnLogin = () => {
+    // End the shared leader session; the leader logs in with their own account
+    logout();
+    navigate('/login');
+  };
+
+  const duration = (ms) => {
+    const minutes = Math.max(0, Math.floor(ms / 60000));
+    const days = Math.floor(minutes / 1440);
+    const hours = Math.floor((minutes % 1440) / 60);
+    return days > 0
+      ? t('eventsMyTeam.durationDays', { d: days, h: hours })
+      : t('eventsMyTeam.durationHours', { h: hours, m: minutes % 60 });
+  };
+
+  // Event times are server local time without a zone, like in the event admin
+  const timeLine = (event) => {
+    const from = event?.validFrom ? new Date(event.validFrom).getTime() : null;
+    const until = event?.validUntil ? new Date(event.validUntil).getTime() : null;
+    if (from && now < from) {
+      return t('eventsMyTeam.startsAt', { time: formatDateTime(event.validFrom, dateFormat), left: duration(from - now) });
+    }
+    if (until && now < until) {
+      return t('eventsMyTeam.runsUntil', { time: formatDateTime(event.validUntil, dateFormat), left: duration(until - now) });
+    }
+    if (until) return t('eventsMyTeam.ended', { time: formatDateTime(event.validUntil, dateFormat) });
+    return null;
   };
 
   const handleCopy = (url) => {
@@ -97,6 +137,7 @@ export default function EventsMyTeam() {
 
   // Only show a QR from the latest successful press; never one from an earlier press
   const atak = enrollment.isSuccess ? enrollment.data?.atak : null;
+  const eventTime = timeLine(data.event);
 
   const accountsData = accountsQuery.data;
   const myTeamId = accountsData?.myTeamId;
@@ -106,12 +147,17 @@ export default function EventsMyTeam() {
   // Own team first, then other teams by name, parked last, legacy at the very end
   const rank = (a) => (a.legacy ? 3 : a.inMyTeam ? 0 : a.parked ? 2 : 1);
   const accounts = [...(accountsData?.accounts || [])].sort((a, b) =>
-    rank(a) - rank(b) || (a.team?.name || '').localeCompare(b.team?.name || '') || a.id - b.id);
+    rank(a) - rank(b) || (a.team?.name || '').localeCompare(b.team?.name || '') || a.id - b.id)
+    .map((a) => ({ ...a, lastSeen: lastSeenOf(a) }));
 
   return (
     <div className="events-my-team">
-      <h1>{data.team?.name}</h1>
+      <h1>
+        {data.team?.name}
+        {data.team?.hq && <span className="events-my-team-hq">{t('eventsMyTeam.hq')}</span>}
+      </h1>
       <p className="events-my-team-sub">{data.event?.name}</p>
+      {eventTime && <p className="events-my-team-sub">{eventTime}</p>}
       {data.leaderName && (
         <p className="events-my-team-sub">{t('eventsMyTeam.leaderName', { name: data.leaderName })}</p>
       )}
@@ -136,6 +182,30 @@ export default function EventsMyTeam() {
         )}
         {data.mode === 'individual' && <p className="events-my-team-sub">{t('eventsMyTeam.individualHint')}</p>}
       </section>
+
+      {data.mode === 'individual' && (
+        <section className="events-my-team-card">
+          <h2>{t('eventsMyTeam.ownDeviceTitle')}</h2>
+          {isLeaderSessionUser ? (
+            <>
+              <p>{t('eventsMyTeam.ownDeviceIntro')}</p>
+              <ol className="events-my-team-steps">
+                <li>{t('eventsMyTeam.ownDeviceStep1')}</li>
+                <li>{t('eventsMyTeam.ownDeviceStep2')}</li>
+                <li>{t('eventsMyTeam.ownDeviceStep3')}</li>
+              </ol>
+              <button type="button" className="btn btn-primary" onClick={handleOwnLogin}>
+                {t('eventsMyTeam.ownDeviceLogin')}
+              </button>
+            </>
+          ) : (
+            <>
+              <p>{t('eventsMyTeam.ownDevicePersonal', { username: user?.username })}</p>
+              <Link to="/dashboard" className="btn btn-primary">{t('eventsMyTeam.ownDeviceDashboard')}</Link>
+            </>
+          )}
+        </section>
+      )}
 
       {data.atakAvailable && (
         <section className="events-my-team-card">
@@ -208,12 +278,17 @@ export default function EventsMyTeam() {
                 {accounts.map((a) => (
                   <tr key={a.id} className={a.inMyTeam ? 'events-my-team-own' : ''}>
                     <td>
-                      {(a.euds || []).map((e) => e.callsign).filter(Boolean).join(', ') || '-'}
-                      <div className="events-my-team-hint">{a.otsUsername}</div>
-                      <div className="events-my-team-hint">{formatDateTime(a.createdAt, dateFormat, { utc: true }) || '-'}</div>
+                      {(a.euds || []).map((e) => e.callsign).filter(Boolean).join(', ') || a.callsign || '-'}
+                      {a.otsUsername && <div className="events-my-team-hint">{a.otsUsername}</div>}
+                      <div className="events-my-team-hint events-my-team-time">{formatDateTime(a.createdAt, dateFormat, { utc: true }) || '-'}</div>
+                      {a.lastSeen && (
+                        <div className="events-my-team-hint events-my-team-time">
+                          {t('eventsMyTeam.lastSeen', { time: formatDateTime(a.lastSeen, dateFormat, { utc: true }) })}
+                        </div>
+                      )}
                     </td>
-                    <td>{a.parked ? '-' : (a.team?.name || '-')}</td>
-                    <td>
+                    <td data-label={t('eventsMyTeam.colTeam')}>{a.parked ? '-' : (a.team?.name || '-')}</td>
+                    <td data-label={t('eventsMyTeam.colStatus')}>
                       {a.legacy
                         ? t('eventsMyTeam.statusLegacy')
                         : (a.parked ? t(a.team ? 'eventsMyTeam.statusParked' : 'eventsMyTeam.statusNoTeam') : t('eventsMyTeam.statusActive'))}

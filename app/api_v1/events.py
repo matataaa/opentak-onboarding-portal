@@ -1924,9 +1924,11 @@ def get_my_team():
         'event': {
             'id': event.id,
             'name': event.name,
+            'validFrom': event.validFrom.isoformat() if event.validFrom else None,
             'validUntil': event.validUntil.isoformat() if event.validUntil else None,
         },
-        'team': {'id': team.id, 'name': team.name, 'color': team.color},
+        'team': {'id': team.id, 'name': team.name, 'color': team.color,
+                 'hq': event.organizerTeamId == team.id},
         'mode': event.playerAccessMode,
         'expiresAt': event.validUntil.isoformat() if event.validUntil else None,
         'playerLink': player_link,
@@ -3067,16 +3069,23 @@ def list_my_team_accounts():
     ).order_by(EventSessionModel.id).all()
     index = _read_eud_index({s.otsUsername for s in sessions if s.otsUsername}) if sessions else {}
     names = _leader_names(sessions)
+    # An individual player's portal callsign names them before their device connects
+    player_names = {s.otsUsername.lower() for s in sessions if s.mode == 'individual' and s.otsUsername}
+    portal_callsigns = {u.username.lower(): u.callsign for u in UserModel.query.filter(
+        db.func.lower(UserModel.username).in_(player_names)).all()} if player_names else {}
     accounts = []
     for s in sessions:
         row = _account_to_dict(s, (index or {}).get(s.otsUsername, []), names)
         row.pop('eventLinkId', None)
         row['inMyTeam'] = (not row['legacy'] and not row['parked'] and s.eventTeamId == team.id)
-        if not row['inMyTeam'] and not row['parked']:
-            # other teams' active accounts: callsign/team/status only
-            row['euds'] = [{'callsign': e.get('callsign')} for e in row.get('euds', [])]
+        row['callsign'] = portal_callsigns.get((s.otsUsername or '').lower()) if s.mode == 'individual' else None
         if not row['inMyTeam']:
-            row['leaderName'] = None  # who enrolled a device is only shown for the own team
+            # Other teams, parked and team-less accounts: callsigns, team and status only
+            # (no account name, EUD uid or last seen; leaderName stays null)
+            row = {key: row[key] for key in ('id', 'mode', 'legacy', 'team', 'parked', 'role',
+                                             'createdAt', 'inMyTeam', 'callsign')}
+            row['euds'] = [{'callsign': e.get('callsign')} for e in (index or {}).get(s.otsUsername, [])]
+            row['leaderName'] = None
         accounts.append(row)
     return jsonify({
         'accounts': accounts,

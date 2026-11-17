@@ -694,7 +694,21 @@
     "playerAccount": "Spielerkonto",
     "removePlayerConfirm": "Diesen Spieler aus deinem Team entfernen? Er wird geparkt: Er sieht niemanden mehr und niemand sieht ihn.",
     "movePlayerConfirm": "Diesen Spieler in ein anderes Team verschieben? Er verlässt dein Team.",
-    "addPlayerConfirm": "Diesen Spieler zu deinem Team hinzufügen?"
+    "addPlayerConfirm": "Diesen Spieler zu deinem Team hinzufügen?",
+    "startsAt": "Beginnt {{time}} · in {{left}}",
+    "runsUntil": "Läuft bis {{time}} · noch {{left}}",
+    "ended": "Beendet {{time}}",
+    "durationHours": "{{h}} Std. {{m}} Min.",
+    "durationDays": "{{d}} T. {{h}} Std.",
+    "ownDeviceTitle": "Dein eigenes Gerät",
+    "ownDeviceIntro": "Bei dieser Veranstaltung hat jeder ein eigenes Konto, auch der Teamleiter.",
+    "ownDeviceStep1": "Melde dich mit deinem eigenen Portalkonto an.",
+    "ownDeviceStep2": "Scanne den Leiter-QR-Code erneut.",
+    "ownDeviceStep3": "Verbinde dein Gerät über dein Dashboard.",
+    "ownDeviceLogin": "Mit meinem eigenen Konto anmelden",
+    "ownDevicePersonal": "Du bist als {{username}} angemeldet. Verbinde ATAK mit dem QR-Code auf deinem Dashboard.",
+    "ownDeviceDashboard": "Zu meinem Dashboard",
+    "lastSeen": "Zuletzt gesehen {{time}}"
   },
   "eventsShared": {
     "openInAtak": "In ATAK öffnen",

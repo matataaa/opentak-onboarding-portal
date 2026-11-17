@@ -386,6 +386,43 @@ def test_leader_adds_teamless_player_and_cannot_take_from_other_team(client, db,
     assert r.status_code == 403
 
 
+def test_leader_sees_only_callsigns_of_players_outside_own_team(client, db, pw, admin, monkeypatch):
+    w = pw
+    leader = _user(db, 'evregleader')
+    assert _designate(client, admin, w, w['a'], leader).status_code == 201
+    h = _auth(leader)
+    teamless_user, other, mine_user = w['user'], _user(db, 'evregother'), _user(db, 'evregmine')
+    teamless_user.callsign, other.callsign, mine_user.callsign = 'LONER', 'BRAVO1', 'ALPHA1'
+    db.session.commit()
+    teamless = _player(db, w, teamless_user, parked=True)
+    in_b = _player(db, w, other, team=w['b'])
+    mine = _player(db, w, mine_user, team=w['a'])
+    seen = '2026-11-17T10:00:00.0000Z'
+    monkeypatch.setattr(events_mod, '_read_eud_index', lambda names: {
+        name: [{'callsign': 'EUD-' + name, 'uid': 'uid-' + name, 'lastSeen': seen}] for name in names})
+    r = client.get('%s/my-team/accounts' % API, headers=h)
+    by = {row['id']: row for row in r.get_json()['accounts']}
+    assert by[mine.id]['otsUsername'] == mine_user.username and by[mine.id]['callsign'] == 'ALPHA1'
+    assert by[mine.id]['euds'] == [{'callsign': 'EUD-' + mine_user.username,
+                                    'uid': 'uid-' + mine_user.username, 'lastSeen': seen}]
+    for s, user, callsign in ((teamless, teamless_user, 'LONER'), (in_b, other, 'BRAVO1')):
+        row = by[s.id]
+        assert row['callsign'] == callsign and 'otsUsername' not in row
+        assert row['euds'] == [{'callsign': 'EUD-' + user.username}]
+    # the account names only appear inside the own team's row
+    text = r.get_data(as_text=True)
+    assert teamless_user.username not in text.replace('EUD-' + teamless_user.username, '')
+    assert other.username not in text.replace('EUD-' + other.username, '')
+    # the portal callsign is found whatever the case of the session's account name
+    in_b.otsUsername = other.username.upper()
+    db.session.commit()
+    rows = {row['id']: row for row in client.get('%s/my-team/accounts' % API, headers=h).get_json()['accounts']}
+    assert other.username.upper() != other.username and rows[in_b.id]['callsign'] == 'BRAVO1'
+    # adding the team-less player still works by session id
+    r = client.post('%s/my-team/accounts/%d/move' % (API, teamless.id), headers=h, json={'teamId': w['a'].id})
+    assert r.status_code == 200 and r.get_json()['account']['team']['id'] == w['a'].id
+
+
 # ---- E: player links -----------------------------------------------------------------------
 def test_new_individual_player_link_takes_no_code_and_legacy_is_flagged(client, db, pw, admin):
     w = pw
