@@ -486,8 +486,8 @@ export default function EventsAdmin() {
                 <tr key={ev.id} className={ev.id === openLinksFor ? 'events-row-selected' : undefined}>
                   <td>{ev.name}</td>
                   <td>{ev.validUntil ? formatDateTime(ev.validUntil, dateFormat) : t('common.never')}</td>
-                  <td>{ev.playerAccessMode}</td>
-                  <td>{ev.accountCleanup}</td>
+                  <td>{ev.playerAccessMode === 'shared' ? t('events.modeSharedShort') : t('events.modeIndividualShort')}</td>
+                  <td>{ev.accountCleanup === 'delete' ? t('events.cleanupDeleteShort') : t('events.cleanupDeactivateShort')}</td>
                   <td>
                     <div className="table-actions">
                       {canViewLinks && (

@@ -38,7 +38,7 @@ export default function EventsJoin() {
   const { token } = useParams();
   const navigate = useNavigate();
   const { t } = useTranslation();
-  const { oidcLogin, updateUser, user, isLeaderSession, loading: authLoading } = useAuth();
+  const { oidcLogin, updateUser, user, logout, isLeaderSession, loading: authLoading } = useAuth();
   // A normal (not shared leader) session joins with its token: a leader link then makes
   // this user a personal leader and the session stays as it is
   const asUser = !!user && !isLeaderSession;
@@ -174,6 +174,9 @@ export default function EventsJoin() {
       <div className="events-join">
         <h1>{data.team?.name}</h1>
         <p className="events-join-error">{t('eventsJoin.switchAccount')}</p>
+        <button type="button" className="btn btn-secondary" onClick={() => { logout(); navigate('/login'); }}>
+          {t('auth.logout')}
+        </button>
       </div>
     );
   }
@@ -192,6 +195,7 @@ export default function EventsJoin() {
       <div className="events-join">
         <h1>{t('eventsJoin.title')}</h1>
         <p className="events-join-error">{error}</p>
+        {user && <Link className="btn btn-secondary" to="/dashboard">{t('eventsJoin.toDashboard')}</Link>}
       </div>
     );
   }
