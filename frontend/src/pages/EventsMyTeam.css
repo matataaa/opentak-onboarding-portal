@@ -15,6 +15,20 @@
 .events-my-team-table th, .events-my-team-table td { padding: 0.5rem; text-align: left; vertical-align: top; border-bottom: 1px solid rgba(128, 128, 128, 0.3); }
 .events-my-team-own { background: rgba(128, 128, 128, 0.08); }
 .events-my-team-hint { font-size: 0.8rem; opacity: 0.7; word-break: break-all; }
-.events-my-team-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.events-my-team-time { white-space: nowrap; word-break: normal; }
+/* Stays a table cell (display: flex on a td breaks the row's height and borders) */
+.events-my-team-actions > * { margin: 0 0.5rem 0.25rem 0; vertical-align: middle; }
 .events-my-team-for-leader { display: block; margin-bottom: 0.75rem; }
-.events-my-team-leader-tag { margin-left: 0.5rem; padding: 0.1rem 0.4rem; border-radius: 4px; font-size: 0.8em; border: 1px solid currentColor; }
+.events-my-team-leader-tag { margin-left: 0.5rem; padding: 0.1rem 0.4rem; border-radius: 4px; font-size: 0.8em; border: 1px solid currentColor; white-space: nowrap; }
+.events-my-team-hq { margin-left: 0.5rem; padding: 0.1rem 0.5rem; border-radius: 4px; font-size: 0.5em; vertical-align: middle; border: 1px solid currentColor; }
+.events-my-team-steps { display: table; text-align: left; margin: 0 auto 1rem; }
+
+/* Phones: every account becomes a card (label: value lines, actions full width below) */
+@media (max-width: 700px) {
+  .events-my-team-table thead { display: none; }
+  .events-my-team-table, .events-my-team-table tbody, .events-my-team-table tr, .events-my-team-table td { display: block; }
+  .events-my-team-table tr { margin-bottom: 0.75rem; padding: 0.5rem 0.75rem; border: 1px solid rgba(128, 128, 128, 0.3); border-radius: 8px; }
+  .events-my-team-table td { padding: 0.25rem 0; border-bottom: none; }
+  .events-my-team-table td[data-label]::before { content: attr(data-label) ": "; font-weight: 600; }
+  .events-my-team-actions > * { display: block; width: 100%; margin: 0.5rem 0 0; }
+}

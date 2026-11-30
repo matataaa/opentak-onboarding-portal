@@ -104,16 +104,9 @@ export const AuthProvider = ({ children }) => {
       localStorage.setItem('refresh_token', refresh_token);
       localStorage.setItem('user', JSON.stringify(userData));
 
-      setUser(userData);
-      setNeedsProfileCompletion(needs_profile_completion || false);
-      setNeedsPasswordSet(userData.has_password === false);
-
-      // Set UI language from user preference
-      if (userData.language) {
-        i18n.changeLanguage(userData.language);
-      }
-
-      // Fetch permissions and approver status from database after login
+      // Fetch permissions and approver status from database after login, before the
+      // user is set: setting the user lets the login page redirect (?next=), and pages
+      // must not see a logged-in user without permissions (e.g. leader designations)
       try {
         const permResponse = await authAPI.getPermissions();
         const approverResponse = await fetchApproverStatus(permResponse.data);
@@ -124,6 +117,15 @@ export const AuthProvider = ({ children }) => {
         });
       } catch (e) {
         console.error('Failed to fetch permissions:', e);
+      }
+
+      setUser(userData);
+      setNeedsProfileCompletion(needs_profile_completion || false);
+      setNeedsPasswordSet(userData.has_password === false);
+
+      // Set UI language from user preference
+      if (userData.language) {
+        i18n.changeLanguage(userData.language);
       }
 
       return { success: true, needsProfileCompletion: needs_profile_completion || false };

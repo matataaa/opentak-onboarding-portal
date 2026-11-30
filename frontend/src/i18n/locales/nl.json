@@ -694,7 +694,21 @@
     "playerAccount": "Spelersaccount",
     "removePlayerConfirm": "Deze speler uit je team halen? De speler wordt geparkeerd: ziet niemand meer en wordt door niemand meer gezien.",
     "movePlayerConfirm": "Deze speler naar een ander team verplaatsen? De speler verlaat je team.",
-    "addPlayerConfirm": "Deze speler aan je team toevoegen?"
+    "addPlayerConfirm": "Deze speler aan je team toevoegen?",
+    "startsAt": "Begint {{time}} · over {{left}}",
+    "runsUntil": "Loopt tot {{time}} · nog {{left}}",
+    "ended": "Afgelopen {{time}}",
+    "durationHours": "{{h}}u {{m}}m",
+    "durationDays": "{{d}}d {{h}}u",
+    "ownDeviceTitle": "Je eigen apparaat",
+    "ownDeviceIntro": "Bij dit evenement heeft iedereen een eigen account, ook de teamleider.",
+    "ownDeviceStep1": "Log in met je eigen portalaccount.",
+    "ownDeviceStep2": "Scan de leider-QR-code opnieuw.",
+    "ownDeviceStep3": "Koppel je apparaat via je dashboard.",
+    "ownDeviceLogin": "Inloggen met mijn eigen account",
+    "ownDevicePersonal": "Je bent ingelogd als {{username}}. Koppel ATAK met de QR-code op je dashboard.",
+    "ownDeviceDashboard": "Naar mijn dashboard",
+    "lastSeen": "Laatst gezien {{time}}"
   },
   "eventsShared": {
     "openInAtak": "Openen in ATAK",

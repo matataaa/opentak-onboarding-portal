@@ -2169,6 +2169,11 @@ paths:
                         type: integer
                       name:
                         type: string
+                      validFrom:
+                        type: string
+                        format: date-time
+                        nullable: true
+                        description: Event start (server local time, no zone); null when it has none
                       validUntil:
                         type: string
                         format: date-time
@@ -2183,9 +2188,13 @@ paths:
                       color:
                         type: string
                         nullable: true
+                      hq:
+                        type: boolean
+                        description: True when this team is the event's organizer (HQ) team
                   mode:
                     type: string
                     enum: [shared, individual]
+                    description: The event's playerAccessMode
                   expiresAt:
                     type: string
                     format: date-time
@@ -2283,8 +2292,12 @@ paths:
         token only. Never contains passwords or tokens. EUDs (callsign, uid) come
         from one OpenTAK Server listing; eudsAvailable is false when it could not
         be read. inMyTeam is true for active accounts of the leader's own team.
-        For active accounts of other teams only the EUD callsign is returned
-        (no uid, no lastSeen). teams lists the event's teams that can be moved to
+        Only those rows have the full details. Every other row (other teams, parked,
+        team-less, legacy) only has id, mode, legacy, team, parked, role, createdAt,
+        inMyTeam, callsign and the EUD callsigns (no otsUsername, expiresAt,
+        leaderName, EUD uid or lastSeen). callsign is the portal callsign of an
+        individual player (null for device accounts), so a player can be recognised
+        before their device connected. teams lists the event's teams that can be moved to
         (never the organizer (HQ) team).
       security:
         - bearerAuth: []
@@ -2305,7 +2318,8 @@ paths:
                       type: object
                       properties:
                         id: {type: integer}
-                        otsUsername: {type: string}
+                        otsUsername: {type: string, description: Own-team rows only}
+                        callsign: {type: string, nullable: true, description: Portal callsign of an individual player; null for device accounts}
                         mode: {type: string, enum: [device, individual, shared]}
                         legacy: {type: boolean}
                         team:
@@ -2321,17 +2335,17 @@ paths:
                         leaderName:
                           type: string
                           nullable: true
-                          description: Leader session that created it; null for every account not in the own team (other teams and parked)
+                          description: Leader session that created it; own-team rows only
                         createdAt: {type: string, nullable: true}
-                        expiresAt: {type: string, nullable: true}
+                        expiresAt: {type: string, nullable: true, description: Own-team rows only}
                         euds:
                           type: array
                           items:
                             type: object
                             properties:
                               callsign: {type: string, nullable: true}
-                              uid: {type: string, nullable: true}
-                              lastSeen: {type: string, nullable: true}
+                              uid: {type: string, nullable: true, description: Own-team rows only}
+                              lastSeen: {type: string, nullable: true, description: Own-team rows only (UTC)}
                   eudsAvailable: {type: boolean}
                   myTeamId: {type: integer}
                   teams:
