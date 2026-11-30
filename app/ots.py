@@ -370,36 +370,6 @@ class OTSClient:
         params = {"username": username}
         return self.request_handler(method="DELETE", endpoint=self._atak_qr_string, params=params)
 
-    # iTAK QR String endpoints
-    _itak_qr_string = _apibase + "/itak_qr_string"
-
-    def get_itak_qr_string(self, username=None):
-        params = {}
-        if username is not None:
-            params["username"] = username
-        return self.request_handler(method="GET", endpoint=self._itak_qr_string, params=params)
-
-    def create_itak_qr_string(self, username=None, exp=None, nbf=None, max_uses=None):
-        """
-        Create iTAK QR string with optional parameters.
-
-        Args:
-            username: The username for the client
-            exp: Expiration time in unix epoch seconds
-            nbf: Not Before - token not valid until this time (unix epoch seconds)
-            max_uses: Maximum number of uses for this token
-        """
-        body = {}
-        if username is not None:
-            body["username"] = username
-        if exp is not None:
-            body["exp"] = exp
-        if nbf is not None:
-            body["nbf"] = nbf
-        if max_uses is not None:
-            body["max"] = max_uses
-        return self.request_handler(method="POST", endpoint=self._itak_qr_string, body=body)
-
     # Meshtastic endpoints - uses /api/meshtastic/channel
     _meshtastic_channel = _meshtastic + "/channel"
 

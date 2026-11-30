@@ -91,6 +91,7 @@
     "oidcLoginFailed": "OIDC-inlog mislukt",
     "magicLinkFailed": "Inloggen via magische link mislukt",
     "invalidMagicLink": "Ongeldige of verlopen magische link",
+    "otsUsernameNotLowercase": "De naam van je TAK-serveraccount bevat hoofdletters; dat ondersteunt de portal niet. Vraag een beheerder om het account opnieuw aan te maken in kleine letters.",
     "failedSendLink": "Verzenden van inloglink mislukt",
     "validatingCode": "Onboarding-code valideren...",
     "invalidCode": "Ongeldige onboarding-code",

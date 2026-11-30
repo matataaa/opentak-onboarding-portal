@@ -1175,7 +1175,7 @@ def _device_limit_error(event, team, link, leader=False):
 def _ots_username_exists(username):
     """True/False if OTS knows the username, None if that could not be determined."""
     try:
-        body = otsClient.get_users(username=username)
+        body = otsClient.get_users(username=username, per_page=100)
         results = body.get('response', {}).get('results', []) if isinstance(body, dict) else []
         return any(u.get('username') == username for u in results)
     except Exception:
@@ -1282,15 +1282,19 @@ def _discard_device_account(username, session=None):
     """Remove a half-provisioned device account.
 
     The OTS account is deleted first; the session row (the cleanup ledger) is
-    only dropped if that worked. Otherwise it stays and the close job
-    deactivates the account when the event ends.
+    only dropped if that worked or OTS has no such account. Otherwise it stays
+    and the close job deactivates the account when the event ends.
     """
     try:
         otsClient.delete_user(username)
-    except Exception:
-        current_app.logger.exception(
-            'Failed to remove OTS account %s; keeping its session for the close job', username)
-        return
+    except Exception as e:
+        # Device account names are exact: a 400 for an account OTS does not have
+        # means it is already gone. Anything else may have left it in place.
+        gone = isinstance(e, BadRequestError) and _ots_username_exists(username) is False
+        if not gone:
+            current_app.logger.exception(
+                'Failed to remove OTS account %s; keeping its session for the close job', username)
+            return
     if session is None:
         return
     try:
@@ -1359,15 +1363,6 @@ def _join_as_player_shared(event, team, link):
             _discard_device_account(username, session)
         return error
 
-    # iTAK enrollment is best-effort for shared mode (the OTS endpoint returns
-    # plain text the client does not yet handle); never fail the join over it.
-    itak_payload = None
-    try:
-        itak = otsClient.get_itak_qr_string(username)
-        itak_payload = itak.get('response', itak) if isinstance(itak, dict) else itak
-    except Exception:
-        current_app.logger.info('iTAK enrollment not available for %s', username)
-
     response = jsonify({
         'role': 'player',
         'mode': 'shared',
@@ -1375,7 +1370,6 @@ def _join_as_player_shared(event, team, link):
         'event': {'id': event.id, 'name': event.name},
         'expiresAt': event.validUntil.isoformat() if event.validUntil else None,
         'atak': atak_info,
-        'itak': itak_payload,
     })
     if new_key:
         secure = request.is_secure or request.headers.get('X-Forwarded-Proto', '').lower() == 'https'

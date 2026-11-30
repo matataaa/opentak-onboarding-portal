@@ -686,8 +686,6 @@ FAKE_OTS_METHODS = {
     'get_group_members': _fake_group_members,
     'get_atak_qr_string': _fake_qr,
     'create_atak_qr_string': _fake_qr,
-    'get_itak_qr_string': _fake_qr,
-    'create_itak_qr_string': _fake_qr,
 }
 
 

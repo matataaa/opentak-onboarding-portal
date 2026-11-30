@@ -188,3 +188,107 @@ def test_register_with_failed_group_still_succeeds(client, db, ots):
     assert r.status_code in (200, 201), r.get_json()
     assert 'failedGroups' not in r.get_json()
     assert _rows(UserModel.get_user_by_username('agfreg')) == {}
+
+
+# --- email-link approval: escaping and no orphaned OTS account ---------------------------
+
+def test_approval_link_page_escapes_user_values(client, db, ots):
+    code, _ = _code(db)
+    _pending(db, code, approval_status='pending_approval', approval_token='agf-approve',
+             callsign='<script>alert(1)</script>')
+    r = client.get(f'{API}/registration/approve/agf-approve')
+    assert r.status_code == 200, r.get_data(as_text=True)
+    page = r.get_data(as_text=True)
+    assert '&lt;script&gt;alert(1)&lt;/script&gt;' in page
+    assert '<script>' not in page
+
+
+def test_processed_link_page_escapes_status(client, db, ots):
+    code, _ = _code(db)
+    _pending(db, code, approval_status='<b>x</b>', approval_token='agf-approve')
+    for action in ('approve', 'reject'):
+        page = client.get(f'{API}/registration/{action}/agf-approve').get_data(as_text=True)
+        assert '&lt;b&gt;x&lt;/b&gt;' in page and '<b>x</b>' not in page
+
+
+def test_approver_mail_escapes_registrant_values(client, db, ots, monkeypatch):
+    admin, _ = _admin_headers(db)
+    approver = UserRoleModel.create_role(name='agfapprover', description='Approver')
+    admin.roles.append(approver)
+    db.session.commit()
+    code, _ = _code(db, requireApproval=True, approverRoleId=approver.id)
+    sent = []
+    monkeypatch.setattr('app.api_v1.auth.send_html_email', lambda **k: sent.append(k))
+    r = client.post(f'{API}/auth/register', json={
+        'username': 'agfmail', 'password': 'abcd!efgh', 'email': 'agfmail@example.com', 'firstName': 'A',
+        'lastName': 'G', 'callsign': '<img src=x onerror=alert(1)>', 'onboardingCode': code.onboardingCode})
+    assert r.status_code in (200, 201), r.get_json()
+    approval = [m for m in sent if m['subject'].startswith('Approval Required')]
+    assert approval, sent
+    message = approval[0]['message']
+    assert 'Callsign: &lt;img src=x onerror=alert(1)&gt;' in message
+    assert '<img' not in message
+
+
+def test_approval_link_local_create_error_deletes_new_ots_account(client, db, ots, monkeypatch):
+    code, _ = _code(db)
+    _pending(db, code, approval_status='pending_approval', approval_token='agf-approve')
+    monkeypatch.setattr('app.api_v1.auth.UserModel.create_user', lambda **k: {'error': 'db'})
+    r = client.get(f'{API}/registration/approve/agf-approve')
+    assert r.status_code == 500
+    ots.create_user.assert_called_once()
+    ots.delete_user.assert_called_once_with('agfnew')
+    assert UserModel.get_user_by_username('agfnew') is None
+
+
+def test_approval_link_exception_deletes_new_ots_account_without_leaking_details(client, db, ots, monkeypatch):
+    code, _ = _code(db)
+    _pending(db, code, approval_status='pending_approval', approval_token='agf-approve')
+
+    def boom(*a, **k):
+        raise RuntimeError('secret detail')
+    monkeypatch.setattr('app.api_v1.auth.assign_ots_groups', boom)
+    r = client.get(f'{API}/registration/approve/agf-approve')
+    assert r.status_code == 500
+    assert 'secret detail' not in r.get_data(as_text=True)
+    ots.delete_user.assert_called_once_with('agfnew')
+    db.session.expire_all()
+    assert UserModel.get_user_by_username('agfnew') is None
+    assert PendingRegistrationModel.query.filter_by(username='agfnew').one().approval_status == 'pending_approval'
+
+
+def test_approval_link_failed_ots_create_deletes_nothing(client, db, ots):
+    code, _ = _code(db)
+    _pending(db, code, approval_status='pending_approval', approval_token='agf-approve')
+    ots.create_user.side_effect = RuntimeError('ots down')
+    assert client.get(f'{API}/registration/approve/agf-approve').status_code == 500
+    ots.delete_user.assert_not_called()
+
+
+def test_approval_link_error_after_commit_keeps_ots_account(client, db, ots, monkeypatch):
+    code, _ = _code(db)
+    _pending(db, code, approval_status='pending_approval', approval_token='agf-approve')
+
+    def boom():
+        raise RuntimeError('late failure')
+    monkeypatch.setattr('app.api_v1.auth.get_frontend_url', boom)
+    assert client.get(f'{API}/registration/approve/agf-approve').status_code == 500
+    ots.delete_user.assert_not_called()
+    assert UserModel.get_user_by_username('agfnew') is not None
+
+
+def test_approval_link_keeps_ots_account_when_local_user_cannot_be_removed(client, db, ots, monkeypatch):
+    code, _ = _code(db)
+    _pending(db, code, approval_status='pending_approval', approval_token='agf-approve')
+
+    def boom(*a, **k):
+        raise RuntimeError('groups failed')
+
+    def no_delete(*a, **k):
+        raise RuntimeError('delete failed')
+    monkeypatch.setattr('app.api_v1.auth.assign_ots_groups', boom)
+    monkeypatch.setattr(db.session, 'delete', no_delete)
+    assert client.get(f'{API}/registration/approve/agf-approve').status_code == 500
+    ots.delete_user.assert_not_called()
+    monkeypatch.undo()
+    assert UserModel.get_user_by_username('agfnew') is not None

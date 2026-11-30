@@ -4,6 +4,7 @@ Endpoints for users to view and manage registrations pending their approval
 """
 
 from flask import request, jsonify, current_app
+from markupsafe import escape
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from app.api_v1 import api_v1
 from app.api_v1.auth import get_frontend_url
@@ -247,16 +248,16 @@ def approve_pending(pending_id):
 
         # Send welcome email to new user
         try:
-            welcome_message = f"""Hello {new_user.firstName},
+            welcome_message = f"""Hello {escape(new_user.firstName)},
 
-Great news! Your registration request for OpenTAK Portal has been approved by {approver.firstName or approver.username}!
+Great news! Your registration request for OpenTAK Portal has been approved by {escape(approver.firstName or approver.username)}!
 
 Your account is now active and you can log in immediately.
 
 Your Account Details:
-- Username: {new_user.username}
-- Email: {new_user.email}
-- Callsign: {new_user.callsign}
+- Username: {escape(new_user.username)}
+- Email: {escape(new_user.email)}
+- Callsign: {escape(new_user.callsign)}
 
 Getting Started:
 1. Login to the portal at {frontend_url}/login
@@ -340,7 +341,7 @@ def reject_pending(pending_id):
 
         # Send rejection email to user
         try:
-            rejection_message = f"""Hello {first_name},
+            rejection_message = f"""Hello {escape(first_name)},
 
 We regret to inform you that your registration request for OpenTAK Portal has been declined.
 

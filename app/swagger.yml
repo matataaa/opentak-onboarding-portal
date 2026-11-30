@@ -814,6 +814,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '403':
+          description: >
+            The OTS account name contains capital letters (`code`: `ots_username_not_lowercase`).
+            The portal only supports lowercase usernames; no local user is created or synced and
+            no tokens are issued. An administrator must recreate the account in OTS in lowercase.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /auth/refresh:
     post:
@@ -960,6 +969,19 @@ paths:
                     type: array
                     items:
                       type: string
+                  otsMayDiffer:
+                    type: boolean
+        '500':
+          description: >
+            The portal could not save the change: the new OTS account is deleted again and the
+            password is not set; `otsMayDiffer` is true if deleting the OTS account failed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
                   otsMayDiffer:
                     type: boolean
         '503':
@@ -1221,8 +1243,8 @@ paths:
       responses:
         '200':
           description: >
-            Shared player - role, mode, team, event, expiresAt, atak ({qrString, expiresAt})
-            and itak (best effort, may be null). Leader - role, access_token, refresh_token,
+            Shared player - role, mode, team, event, expiresAt and atak ({qrString, expiresAt}).
+            Leader - role, access_token, refresh_token,
             expiresAt, team, event, user and leaderName. Leader link with a normal user
             session - role, mode `leader-account`, redirect (`/events/my-team?eventId=..&teamId=..`),
             team and event
@@ -3372,13 +3394,26 @@ paths:
         '200':
           description: Member set
         '400':
-          description: Invalid direction, no username or userId, or the local update failed
+          description: Invalid direction, or no username or userId
         '403':
           description: Group admin role required
         '404':
           description: Group or user not found
         '409':
           description: The group is flagged as missing in OTS
+        '500':
+          description: >
+            The portal could not save the change (or another error occurred). After a failed local save
+            the change is reverted in OTS; `otsMayDiffer` is true if that revert failed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  otsMayDiffer:
+                    type: boolean
         '502':
           description: >
             OTS did not accept the change, or the group's member list could not be read from OTS
@@ -3429,11 +3464,24 @@ paths:
         '200':
           description: Member removed
         '400':
-          description: Invalid direction, or the local update failed
+          description: Invalid direction
         '403':
           description: Group admin role required
         '404':
           description: Group not found
+        '500':
+          description: >
+            The portal could not save the change (or another error occurred). After a failed local save
+            the change is reverted in OTS; `otsMayDiffer` is true if that revert failed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  otsMayDiffer:
+                    type: boolean
         '502':
           description: >
             OTS did not accept the change, or the group's member list could not be read from OTS

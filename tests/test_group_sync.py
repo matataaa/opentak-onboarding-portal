@@ -510,7 +510,9 @@ def test_assign_ots_groups_merges_direction(db, app, ots, existing, code_dir, ex
 
 def _login_with(client, monkeypatch, username, groups, memberships=None):
     fake = MagicMock()
-    response = {'groups': [{'name': n} for n in groups], 'roles': [], 'email': 'x@example.com'}
+    response = {'roles': [], 'email': 'x@example.com'}
+    if groups is not None:
+        response['groups'] = [{'name': n} for n in groups]
     if memberships is not None:
         response['group_memberships'] = [
             {'username': username, 'group_name': n, 'direction': d, 'active': True} for n, d in memberships]
@@ -541,3 +543,55 @@ def test_login_without_memberships_keeps_old_behaviour(client, db, monkeypatch):
     db.session.expire_all()
     dirs = {a.group_id: a.direction for a in GroupUserAssociation.query.filter_by(user_id=user.id)}
     assert dirs == {g_new.id: 'BOTH', g_old.id: 'IN'}
+
+
+def _user_with_groups(db, username, groups):
+    user = UserModel.create_user(username=username, email=f'{username}@example.com')
+    for g in groups:
+        db.session.add(GroupUserAssociation(group_id=g.id, user_id=user.id, direction='BOTH'))
+    db.session.commit()
+    return user
+
+
+def _member_group_ids(user):
+    return {a.group_id for a in GroupUserAssociation.query.filter_by(user_id=user.id)}
+
+
+def test_login_removes_group_ots_no_longer_lists(client, db, monkeypatch):
+    g_keep, g_gone = _group(db, 'gs_rkeep'), _group(db, 'gs_rgone')
+    user = _user_with_groups(db, 'gsu_rgone', [g_keep, g_gone])
+    _login_with(client, monkeypatch, 'gsu_rgone', ['gs_rkeep'])
+    db.session.expire_all()
+    assert _member_group_ids(user) == {g_keep.id}
+
+
+def test_login_counts_group_memberships_names(client, db, monkeypatch):
+    g_member = _group(db, 'gs_rmember')
+    user = _user_with_groups(db, 'gsu_rmember', [g_member])
+    _login_with(client, monkeypatch, 'gsu_rmember', [], [('gs_rmember', 'IN')])
+    db.session.expire_all()
+    assert _member_group_ids(user) == {g_member.id}
+
+
+def test_login_keeps_event_and_flagged_groups(client, db, monkeypatch):
+    g_event, g_flagged = _group(db, 'evt99_parked'), _group(db, 'gs_rflagged', missing=True)
+    user = _user_with_groups(db, 'gsu_rkeepers', [g_event, g_flagged])
+    _login_with(client, monkeypatch, 'gsu_rkeepers', [])
+    db.session.expire_all()
+    assert _member_group_ids(user) == {g_event.id, g_flagged.id}
+
+
+def test_login_without_groups_key_removes_nothing(client, db, monkeypatch):
+    g_a, g_b = _group(db, 'gs_rna'), _group(db, 'gs_rnb')
+    user = _user_with_groups(db, 'gsu_rnokey', [g_a, g_b])
+    _login_with(client, monkeypatch, 'gsu_rnokey', None)
+    db.session.expire_all()
+    assert _member_group_ids(user) == {g_a.id, g_b.id}
+
+
+def test_login_with_empty_groups_removes_unflagged_non_event_groups(client, db, monkeypatch):
+    g_a, g_event, g_flagged = _group(db, 'gs_rea'), _group(db, 'evt98_parked_in'), _group(db, 'gs_ref', missing=True)
+    user = _user_with_groups(db, 'gsu_rempty', [g_a, g_event, g_flagged])
+    _login_with(client, monkeypatch, 'gsu_rempty', [])
+    db.session.expire_all()
+    assert _member_group_ids(user) == {g_event.id, g_flagged.id}

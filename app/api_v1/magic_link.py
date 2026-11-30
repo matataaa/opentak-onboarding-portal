@@ -4,6 +4,7 @@ Allows passwordless login via email link.
 """
 
 from flask import request, jsonify, current_app
+from markupsafe import escape
 from flask_jwt_extended import create_access_token, create_refresh_token
 from datetime import timedelta, datetime
 from app.api_v1 import api_v1
@@ -76,9 +77,9 @@ def request_magic_link():
         brand_name = SystemSettingsModel.get_setting('brand_name_value', 'OpenTAK Portal')
 
         # Send email in background thread to avoid blocking the response
-        message = f"""Hello {user.username},
+        message = f"""Hello {escape(user.username)},
 
-You requested a login link for {brand_name}. Click the button below to log in:
+You requested a login link for {escape(brand_name)}. Click the button below to log in:
 
 This link will expire in {expiry_minutes} minutes and can only be used once.
 

@@ -49,6 +49,8 @@ class FakeOTS(ColorFakeOTS):
 
     def delete_user(self, username):
         self.delete_attempts.append(username)
+        if self.fail_delete:
+            raise Exception('delete failed')
         if username not in [u for u, _ in self.users] and username not in self.taken:
             raise BadRequestError({'response': {'errors': {'username': ['Failed to delete user']}},
                                    'status_code': 400})
@@ -98,9 +100,6 @@ class FakeOTS(ColorFakeOTS):
         if self.fail_qr_delete:
             raise RuntimeError('qr delete failed')
         self.qr_deletes.append(username)
-
-    def get_itak_qr_string(self, username):
-        raise RuntimeError('not supported')
 
 
 @pytest.fixture
@@ -332,9 +331,62 @@ def test_other_create_error_does_not_retry(client, ots, world):
     r = _join(client, world)
     assert r.status_code == 500 and len(calls) == 1
     # outcome unknown: the account is discarded in OTS first. The fake does not
-    # know the user (like real OTS: "Failed to delete user"), so the row stays
-    # for the close job.
-    assert ots.delete_attempts and EventSessionModel.query.filter_by(mode='device').count() == 1
+    # know the user (like real OTS: "Failed to delete user") and the exact lookup
+    # confirms it is absent, so the row is dropped.
+    assert ots.delete_attempts and EventSessionModel.query.filter_by(mode='device').count() == 0
+
+
+def test_delete_400_while_account_still_exists_keeps_row(client, ots, world):
+    ots.fail_activate = True
+
+    def refuse(username):
+        ots.delete_attempts.append(username)
+        raise BadRequestError({'response': {'errors': {'username': ['Failed to delete user']}},
+                               'status_code': 400})
+    ots.delete_user = refuse
+    assert _join(client, world).status_code == 500
+    rows = EventSessionModel.query.filter_by(mode='device').all()
+    assert [r.otsUsername for r in rows] == [ots.users[0][0]]
+
+
+def test_delete_400_with_failing_lookup_keeps_row(client, ots, world):
+    ots.fail_create_other = True
+
+    def lookup_down(*a, **k):
+        raise RuntimeError('ots down')
+    ots.get_users = lookup_down
+    assert _join(client, world).status_code == 500
+    assert ots.delete_attempts
+    assert EventSessionModel.query.filter_by(mode='device').count() == 1
+
+
+def test_delete_non_400_error_keeps_row_without_lookup(client, ots, world):
+    ots.fail_activate = True
+    ots.fail_delete = True
+    lookups = []
+    orig = ots.get_users
+
+    def counting(*a, **k):
+        lookups.append(k)
+        return orig(*a, **k)
+    ots.get_users = counting
+    assert _join(client, world).status_code == 500
+    assert lookups == []
+    assert EventSessionModel.query.filter_by(mode='device').count() == 1
+
+
+def test_discard_never_deletes_a_different_case_account(client, ots, world, monkeypatch):
+    ots.fail_create_other = True
+    name = 'evt%d_abcdefgh' % world['event'].id
+    monkeypatch.setattr(events_mod, '_new_device_username', lambda event: name)
+    ots.taken.add(name.upper())
+    r = _join(client, world)
+    assert r.status_code == 500
+    # only the exact (absent) name was attempted; the upper-case account survives
+    assert ots.delete_attempts == [name]
+    assert getattr(ots, 'removed_users', []) == []
+    assert name.upper() in ots.taken
+    assert EventSessionModel.query.filter_by(mode='device').count() == 0
 
 
 def test_session_row_written_before_ots_create(client, ots, world):

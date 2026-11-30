@@ -148,6 +148,19 @@ def login():
         # Extract response data from OTS profile
         ots_data = ots_profile.get('response', {})
 
+        # Portal usernames are lowercase, but OTS looks accounts up by exact name:
+        # an OTS account with capitals would drift from its local user, so refuse it
+        ots_username = ots_data.get('username') if isinstance(ots_data, dict) else None
+        if isinstance(ots_username, str) and ots_username and ots_username != ots_username.lower():
+            current_app.logger.warning(
+                f"Login: refused OTS account '{ots_username}': username contains capital letters"
+            )
+            return jsonify({
+                'error': 'Your TAK server account name contains capital letters, which the portal '
+                         'does not support. Ask an administrator to recreate it in lowercase.',
+                'code': 'ots_username_not_lowercase'
+            }), 403
+
         # Get or create local user
         from app.models import db
         user = UserModel.get_user_by_username(username)
@@ -198,7 +211,11 @@ def login():
         # Sync groups from OTS
         from app.models import OTSGroupModel
         from app.api_v1.events import EVENT_GROUP_RE
-        ots_groups_data = ots_data.get('groups', [])
+        ots_groups_data = ots_data.get('groups')
+        # Only a groups list is a full picture; without one nothing is removed below
+        groups_listed = isinstance(ots_groups_data, list)
+        if not groups_listed:
+            ots_groups_data = []
         # group_memberships carries the direction per membership (older OTS versions lack it)
         ots_memberships = ots_data.get('group_memberships')
         ots_directions = None
@@ -237,6 +254,22 @@ def login():
                     if login_assoc and login_assoc.direction != ots_direction:
                         current_app.logger.info(f"Login: Direction of group {group_name} for user {username} {login_assoc.direction} -> {ots_direction}")
                         login_assoc.direction = ots_direction
+
+        if groups_listed:
+            # Mirror removals: drop memberships OTS no longer lists for this user
+            from app.models import GroupUserAssociation
+            ots_group_names = {
+                g.get('name') if isinstance(g, dict) else str(g) for g in ots_groups_data}
+            if isinstance(ots_memberships, list):
+                ots_group_names.update(
+                    m.get('group_name') for m in ots_memberships if isinstance(m, dict))
+            for login_assoc in GroupUserAssociation.query.filter_by(user_id=user.id).all():
+                group = login_assoc.group
+                if (group.name in ots_group_names or EVENT_GROUP_RE.match(group.name)
+                        or group.missing_in_ots):
+                    continue
+                db.session.delete(login_assoc)
+                current_app.logger.info(f"Login: Removed group {group.name} from user {username}, OTS no longer lists it")
 
         # Commit the changes
         db.session.commit()
@@ -731,14 +764,14 @@ def register():
             try:
                 frontend_url = get_frontend_url()
 
-                welcome_message = f"""Welcome to OpenTAK, {user.firstName}!
+                welcome_message = f"""Welcome to OpenTAK, {escape(user.firstName)}!
 
 Your account has been created and is now active. You can now start using the OpenTAK Portal.
 
 Your Account Details:
-- Username: {user.username}
-- Email: {user.email}
-- Callsign: {user.callsign}
+- Username: {escape(user.username)}
+- Email: {escape(user.email)}
+- Callsign: {escape(user.callsign)}
 
 Getting Started:
 1. Login to the portal at {frontend_url}/login
@@ -870,11 +903,11 @@ The OpenTAK Team"""
             approval_message = f"""A new user registration requires your approval:
 
 Registration Details:
-- Username: {username}
-- Name: {data['firstName']} {data['lastName']}
-- Email: {data['email']}
-- Callsign: {data['callsign']}
-- Onboarding Code: {onboarding_code.name}
+- Username: {escape(username)}
+- Name: {escape(data['firstName'])} {escape(data['lastName'])}
+- Email: {escape(data['email'])}
+- Callsign: {escape(data['callsign'])}
+- Onboarding Code: {escape(onboarding_code.name)}
 
 Please click one of the buttons below to approve or reject this registration:
 
@@ -904,16 +937,16 @@ Note: Clicking "Approve" will create the user account immediately. Clicking "Rej
 
             # Send notification to the registrant
             try:
-                pending_message = f"""Hello {data['firstName']},
+                pending_message = f"""Hello {escape(data['firstName'])},
 
 Thank you for registering with OpenTAK Portal!
 
 Your registration is now pending approval. An administrator will review your request and you will receive an email once it has been approved or rejected.
 
 Your registration details:
-- Username: {username}
-- Callsign: {data['callsign']}
-- Email: {data['email']}
+- Username: {escape(username)}
+- Callsign: {escape(data['callsign'])}
+- Email: {escape(data['email'])}
 
 If you have any questions, please contact your administrator.
 
@@ -967,7 +1000,7 @@ Thank you for your patience!"""
 
             verification_link = f"{frontend_url}/verify-email?token={verification_token}"
 
-            welcome_message = f"""Hello {data['firstName']} {data['lastName']},
+            welcome_message = f"""Hello {escape(data['firstName'])} {escape(data['lastName'])},
 
 Thank you for registering with OpenTAK Onboarding Portal!
 
@@ -978,9 +1011,9 @@ To complete your registration, please verify your email address by clicking the 
 This link will expire in 24 hours.
 
 Your registration details:
-- Username: {data['username']}
-- Callsign: {data['callsign']}
-- Email: {data['email']}
+- Username: {escape(data['username'])}
+- Callsign: {escape(data['callsign'])}
+- Email: {escape(data['email'])}
 
 If you did not request this registration, please ignore this email.
 
@@ -1151,14 +1184,14 @@ def verify_email():
         try:
             frontend_url = get_frontend_url()
 
-            welcome_message = f"""Welcome to OpenTAK, {user.firstName}!
+            welcome_message = f"""Welcome to OpenTAK, {escape(user.firstName)}!
 
 Your account has been successfully created and verified. You can now start using the OpenTAK Portal.
 
 Your Account Details:
-- Username: {user.username}
-- Email: {user.email}
-- Callsign: {user.callsign}
+- Username: {escape(user.username)}
+- Email: {escape(user.email)}
+- Callsign: {escape(user.callsign)}
 
 Getting Started:
 1. Login to the portal at {frontend_url}/login
@@ -1206,11 +1239,11 @@ The OpenTAK Team"""
                 onboard_contact = onboarding_code.onboardContact
                 if onboard_contact and onboard_contact.email:
                     notification_message = (
-                        f"Using your Onboarding Code '{onboarding_code.name}' ({onboarding_code.onboardingCode}), "
+                        f"Using your Onboarding Code '{escape(onboarding_code.name)}' ({escape(onboarding_code.onboardingCode)}), "
                         f"a new registration has been completed:\n\n"
-                        f"Username: {user.username}\n"
-                        f"Callsign: {user.callsign}\n"
-                        f"Email: {user.email}\n\n"
+                        f"Username: {escape(user.username)}\n"
+                        f"Callsign: {escape(user.callsign)}\n"
+                        f"Email: {escape(user.email)}\n\n"
                         f"If this is not who you expect, please contact your administrator."
                     )
                     send_html_email(
@@ -1388,8 +1421,20 @@ def set_password():
                 deleted = False
             return _group_failure(failed, not deleted, 'the password was not set', code='ots_groups_refused')
 
-        user.has_password = True
-        db.session.commit()
+        try:
+            user.has_password = True
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            current_app.logger.exception(f"Set password: could not save has_password for {user.username}")
+            body = {'error': 'Failed to set password', 'otsMayDiffer': False}
+            try:
+                delete_user_if_present(ots, user.username)
+            except Exception as e:
+                current_app.logger.error(f"Set password: could not delete the OTS account '{user.username}' after the "
+                                         f"local save failed; OTS and the portal now differ: {e}")
+                body['otsMayDiffer'] = True
+            return jsonify(body), 500
 
         return jsonify({'message': 'Password set successfully'}), 200
 
@@ -1452,7 +1497,7 @@ def forgot_password():
 
         reset_url = f"{frontend_url}/reset-password?token={token}"
 
-        reset_message = f"""Hello {user.username},
+        reset_message = f"""Hello {escape(user.username)},
 
 We received a request to reset your password. Click the button below to reset it:
 
@@ -1595,6 +1640,30 @@ def get_user_permissions():
     }), 200
 
 
+def _remove_unsaved_ots_user(ots, username, local_user=None):
+    """Roll back and delete an OTS account this request created but could not save locally.
+
+    local_user is the row UserModel.create_user already committed for it: it goes first, and
+    if that fails the OTS account is kept so the two stay together.
+    """
+    from app.models import db
+    db.session.rollback()
+    if local_user is not None:
+        try:
+            db.session.delete(local_user)
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            current_app.logger.exception(
+                f"Email-link approval: could not remove the new local user {username}; keeping its OTS account")
+            return
+    try:
+        delete_user_if_present(ots, username)
+    except Exception:
+        current_app.logger.exception(
+            f"Email-link approval: could not delete OTS user {username}; OTS and the portal now differ")
+
+
 @api_v1.route('/registration/approve/<token>', methods=['GET'])
 def approve_registration(token):
     """
@@ -1637,11 +1706,13 @@ def approve_registration(token):
         <head><title>Registration Approval</title></head>
         <body style="font-family: Arial, sans-serif; max-width: 600px; margin: 50px auto; text-align: center;">
             <h1 style="color: #ffc107;">Already Processed</h1>
-            <p>This registration has already been {pending.approval_status}.</p>
+            <p>This registration has already been {escape(pending.approval_status)}.</p>
         </body>
         </html>
         """, 400
 
+    ots_user_created = False  # this request created the OTS account and nothing local owns it yet
+    new_user = None
     try:
         # Double-check for duplicates
         if UserModel.get_user_by_username(pending.username):
@@ -1708,6 +1779,7 @@ def approve_registration(token):
             password=pending.password,
             roles=ots_roles
         )
+        ots_user_created = True
         current_app.logger.info(f"Email-link approval: created OTS user {pending.username}")
 
         # Create local user
@@ -1724,6 +1796,7 @@ def approve_registration(token):
         )
 
         if isinstance(new_user, dict) and 'error' in new_user:
+            _remove_unsaved_ots_user(ots, pending.username)
             return f"""
             <html>
             <head><title>Registration Approval</title></head>
@@ -1753,22 +1826,23 @@ def approve_registration(token):
         pending.approved_at = datetime.now()
 
         db.session.commit()
+        ots_user_created = False
 
         PendingRegistrationModel.delete_by_id(pending.id)
 
         # Send welcome email
         frontend_url = get_frontend_url()
         try:
-            welcome_message = f"""Hello {new_user.firstName},
+            welcome_message = f"""Hello {escape(new_user.firstName)},
 
 Great news! Your registration request for OpenTAK Portal has been approved!
 
 Your account is now active and you can log in immediately.
 
 Your Account Details:
-- Username: {new_user.username}
-- Email: {new_user.email}
-- Callsign: {new_user.callsign}
+- Username: {escape(new_user.username)}
+- Email: {escape(new_user.email)}
+- Callsign: {escape(new_user.callsign)}
 
 Getting Started:
 1. Login to the portal at {frontend_url}/login
@@ -1805,30 +1879,32 @@ The OpenTAK Team"""
         <head><title>Registration Approved</title></head>
         <body style="font-family: Arial, sans-serif; max-width: 600px; margin: 50px auto; text-align: center;">
             <h1 style="color: #28a745;">Registration Approved!</h1>
-            <p>The registration for <strong>{new_user.username}</strong> has been approved.</p>
+            <p>The registration for <strong>{escape(new_user.username)}</strong> has been approved.</p>
             <p>Their account is now active and they can log in immediately.</p>
-            <p>A welcome email has been sent to <strong>{new_user.email}</strong>.</p>
+            <p>A welcome email has been sent to <strong>{escape(new_user.email)}</strong>.</p>
             {groups_warning}
             <div style="margin-top: 30px;">
                 <p style="color: #666;">Registration Details:</p>
                 <ul style="list-style: none; padding: 0;">
-                    <li>Username: {new_user.username}</li>
-                    <li>Email: {new_user.email}</li>
-                    <li>Callsign: {new_user.callsign}</li>
+                    <li>Username: {escape(new_user.username)}</li>
+                    <li>Email: {escape(new_user.email)}</li>
+                    <li>Callsign: {escape(new_user.callsign)}</li>
                 </ul>
             </div>
         </body>
         </html>
         """, 200
 
-    except Exception as e:
-        current_app.logger.error(f"Registration approval failed: {str(e)}")
+    except Exception:
+        current_app.logger.exception(f"Registration approval failed for {pending.username}")
+        if ots_user_created:
+            _remove_unsaved_ots_user(ots, pending.username, new_user if isinstance(new_user, UserModel) else None)
         return f"""
         <html>
         <head><title>Registration Approval</title></head>
         <body style="font-family: Arial, sans-serif; max-width: 600px; margin: 50px auto; text-align: center;">
             <h1 style="color: #dc3545;">Error</h1>
-            <p>An error occurred while approving the registration: {str(e)}</p>
+            <p>An error occurred while approving the registration.</p>
         </body>
         </html>
         """, 500
@@ -1863,7 +1939,7 @@ def reject_registration(token):
         <head><title>Registration Rejection</title></head>
         <body style="font-family: Arial, sans-serif; max-width: 600px; margin: 50px auto; text-align: center;">
             <h1 style="color: #ffc107;">Already Processed</h1>
-            <p>This registration has already been {pending.approval_status}.</p>
+            <p>This registration has already been {escape(pending.approval_status)}.</p>
         </body>
         </html>
         """, 400
@@ -1875,7 +1951,7 @@ def reject_registration(token):
     try:
         # Send rejection email to user
         try:
-            rejection_message = f"""Hello {first_name},
+            rejection_message = f"""Hello {escape(first_name)},
 
 We regret to inform you that your registration request for OpenTAK Portal has been declined.
 
@@ -1905,20 +1981,20 @@ The OpenTAK Team"""
         <head><title>Registration Rejected</title></head>
         <body style="font-family: Arial, sans-serif; max-width: 600px; margin: 50px auto; text-align: center;">
             <h1 style="color: #dc3545;">Registration Rejected</h1>
-            <p>The registration for <strong>{username}</strong> has been rejected.</p>
+            <p>The registration for <strong>{escape(username)}</strong> has been rejected.</p>
             <p>The user has been notified by email.</p>
         </body>
         </html>
         """, 200
 
-    except Exception as e:
-        current_app.logger.error(f"Registration rejection failed: {str(e)}")
+    except Exception:
+        current_app.logger.exception(f"Registration rejection failed for {username}")
         return f"""
         <html>
         <head><title>Registration Rejection</title></head>
         <body style="font-family: Arial, sans-serif; max-width: 600px; margin: 50px auto; text-align: center;">
             <h1 style="color: #dc3545;">Error</h1>
-            <p>An error occurred while rejecting the registration: {str(e)}</p>
+            <p>An error occurred while rejecting the registration.</p>
         </body>
         </html>
         """, 500
