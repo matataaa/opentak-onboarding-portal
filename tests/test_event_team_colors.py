@@ -7,8 +7,8 @@ import pytest
 
 from app.extensions import scheduler
 from app.models import (
-    db as _db, EventLeaderSessionModel, EventModel, EventLinkModel, EventSessionModel, EventTeamModel,
-    GroupUserAssociation, OTSGroupModel, OnboardingCodeModel, SystemSettingsModel, UserModel,
+    db as _db, EventLeaderSessionModel, EventModel, EventLinkModel, EventSessionModel, EventTeamLeaderModel,
+    EventTeamModel, GroupUserAssociation, OTSGroupModel, OnboardingCodeModel, SystemSettingsModel, UserModel,
 )
 from app.services import event_team_colors as etc
 from app import jobs
@@ -88,7 +88,7 @@ def events_enabled(monkeypatch):
                         staticmethod(lambda key, default=None: True))
 
 
-TABLES = (EventLeaderSessionModel, EventSessionModel, EventLinkModel, EventModel, EventTeamModel,
+TABLES = (EventTeamLeaderModel, EventLeaderSessionModel, EventSessionModel, EventLinkModel, EventModel, EventTeamModel,
           GroupUserAssociation, OTSGroupModel, OnboardingCodeModel, UserModel)
 
 
@@ -506,3 +506,222 @@ def test_close_job_delete_policy_deletes_once(data, ots, app, monkeypatch):
     data.session.expire_all()
     assert EventSessionModel.query.get(session.id).closedAt is not None
     assert ots.removed_users == ['zz_acc'] and getattr(ots, 'deactivated', []) == []
+
+
+# ---- personal leaders and individual players -----------------------------------------
+_link_seq = iter(range(10 ** 6))
+
+
+def designate(db, event, team, user):
+    """A valid admin designation (the team takes part in the event through a link)."""
+    db.session.add(EventLinkModel(eventId=event.id, eventTeamId=team.id, role='player',
+                                  tokenHash='zzdes%d' % next(_link_seq)))
+    d = EventTeamLeaderModel(eventId=event.id, eventTeamId=team.id, userId=user.id, source='admin')
+    db.session.add(d)
+    db.session.flush()
+    return d
+
+
+def make_individual(db, event, team, username, parked=False):
+    s = EventSessionModel(eventId=event.id, eventTeamId=team.id if team else None, otsUsername=username,
+                          mode='individual', expiresAt=event.validUntil,
+                          parkedAt=datetime.now() if parked else None)
+    db.session.add(s)
+    db.session.flush()
+    return s
+
+
+def test_personal_leader_gets_colour_and_lead_or_hq(data, events_enabled):
+    event = make_event(data)
+    red, blue = make_team(data), make_team(data, name='zz_blue', color='Blue')
+    designate(data, event, red, make_user(data, 'zz_anna'))
+    designate(data, event, blue, make_user(data, 'zz_bob'))
+    assert etc._build_desired_state([event]) == {'zz_anna': ('Red', 'Team Lead'), 'zz_bob': ('Blue', 'Team Lead')}
+    event.organizerTeamId = blue.id
+    data.session.flush()
+    assert etc._build_desired_state([event])['zz_bob'] == ('Blue', 'HQ')
+
+
+def test_invalid_designation_gets_nothing(data, events_enabled):
+    event = make_event(data)
+    team = make_team(data)
+    user = make_user(data, 'zz_anna')
+    d = EventTeamLeaderModel(eventId=event.id, eventTeamId=team.id, userId=user.id, source='admin')
+    data.session.add(d)  # no link: the team does not take part in the event
+    data.session.flush()
+    assert etc._build_desired_state([event]) == {}
+
+
+def test_precedence_hq_over_lead_over_member_then_lowest_id(data, events_enabled):
+    e1, e2 = make_event(data), make_event(data)
+    red, blue, green = (make_team(data), make_team(data, name='zz_blue', color='Blue'),
+                        make_team(data, name='zz_green', color='Green'))
+    user = make_user(data, 'zz_anna')
+    # Team Member (player in e2, Green) loses to Team Lead (designation in e1, Red)
+    make_individual(data, e2, green, 'zz_anna')
+    designate(data, e1, red, user)
+    assert etc._build_desired_state([e1, e2])['zz_anna'] == ('Red', 'Team Lead')
+    # Two Team Lead designations: the lowest id wins
+    designate(data, e2, blue, user)
+    assert etc._build_desired_state([e1, e2])['zz_anna'] == ('Red', 'Team Lead')
+    # HQ wins over Team Lead, also from a player session in the organizer team
+    e2.organizerTeamId = green.id
+    data.session.flush()
+    assert etc._build_desired_state([e1, e2])['zz_anna'] == ('Green', 'HQ')
+
+
+def test_precedence_shared_leader_account_lead_beats_session_member(data, events_enabled):
+    event = make_event(data)
+    leader = make_user(data, 'zz_leader')
+    red = make_team(data, leader=leader)
+    blue = make_team(data, name='zz_blue', color='Blue')
+    data.session.add(EventLinkModel(eventId=event.id, eventTeamId=red.id, role='leader', tokenHash='zzl1'))
+    make_session(data, event, blue, 'zz_leader', mode='individual')
+    assert etc._build_desired_state([event])['zz_leader'] == ('Red', 'Team Lead')
+
+
+def test_sync_writes_personal_leader_colour(data, ots, events_enabled):
+    event = make_event(data)
+    designate(data, event, make_team(data), make_user(data, 'zz_anna'))
+    ots.euds = [eud('a1', 'zz_anna')]
+    etc.sync_event_team_colors()
+    assert ots.profiles == {('locationTeam', 'a1'): 'Red', ('atakRoleType', 'a1'): 'Team Lead'}
+
+
+def test_revoke_removes_designation_colour_value_checked(data, ots, events_enabled):
+    from app.api_v1.events import _end_designation
+    event = make_event(data)
+    team = make_team(data)
+    d = designate(data, event, team, make_user(data, 'zz_anna'))
+    ots.euds = [eud('a1', 'zz_anna'), eud('a2', 'zz_anna'), eud('x1', 'zz_other')]
+    ots.profiles = {('locationTeam', 'a1'): 'Red', ('atakRoleType', 'a1'): 'Team Lead',
+                    ('locationTeam', 'a2'): 'Red', ('atakRoleType', 'a2'): 'Medic',
+                    ('locationTeam', 'x1'): 'Red', ('atakRoleType', 'x1'): 'Team Lead'}
+    _end_designation(event.id, team.id, d.userId, revoked_by=1)
+    assert EventTeamLeaderModel.query.filter_by(id=d.id).count() == 0
+    assert ots.profiles == {('atakRoleType', 'a2'): 'Medic',
+                            ('locationTeam', 'x1'): 'Red', ('atakRoleType', 'x1'): 'Team Lead'}
+
+
+def test_revoke_keeps_colour_still_desired(data, ots, events_enabled):
+    from app.api_v1.events import _end_designation
+    event = make_event(data)
+    red, blue = make_team(data), make_team(data, name='zz_blue', color='Blue')
+    user = make_user(data, 'zz_anna')
+    designate(data, event, red, user)
+    d = designate(data, event, blue, user)
+    ots.euds = [eud('a1', 'zz_anna')]
+    ots.profiles = {('locationTeam', 'a1'): 'Red', ('atakRoleType', 'a1'): 'Team Lead'}
+    _end_designation(event.id, blue.id, d.userId, revoked_by=1)
+    assert ots.deleted == []
+
+
+def test_revoke_survives_ots_error(data, ots, events_enabled):
+    from app.api_v1.events import _end_designation
+    event = make_event(data)
+    team = make_team(data)
+    d = designate(data, event, team, make_user(data, 'zz_anna'))
+    ots.euds = [eud('a1', 'zz_anna')]
+    ots.profiles = {('locationTeam', 'a1'): 'Red', ('atakRoleType', 'a1'): 'Team Lead'}
+    for failure in ('fail_euds', 'fail_profile_delete'):
+        setattr(ots, failure, True)
+        _end_designation(event.id, team.id, d.userId, revoked_by=1)
+        setattr(ots, failure, False)
+    assert EventTeamLeaderModel.query.filter_by(id=d.id).count() == 0
+
+
+def test_ended_event_removes_designation_colour_within_24h(data, ots, events_enabled):
+    event = make_event(data, start=-30, end=-2)
+    designate(data, event, make_team(data), make_user(data, 'zz_anna'))
+    old = make_event(data, start=-60, end=-30)
+    designate(data, old, make_team(data, name='zz_blue', color='Blue'), make_user(data, 'zz_bob'))
+    ots.euds = [eud('a1', 'zz_anna'), eud('a2', 'zz_anna'), eud('b1', 'zz_bob')]
+    ots.profiles = {('locationTeam', 'a1'): 'Red', ('atakRoleType', 'a1'): 'Team Lead',
+                    ('locationTeam', 'a2'): 'Red', ('atakRoleType', 'a2'): 'Medic',
+                    ('locationTeam', 'b1'): 'Blue', ('atakRoleType', 'b1'): 'Team Lead'}
+    etc.sync_event_team_colors()
+    # zz_bob's event ended more than 24h ago: left alone
+    assert ots.profiles == {('atakRoleType', 'a2'): 'Medic',
+                            ('locationTeam', 'b1'): 'Blue', ('atakRoleType', 'b1'): 'Team Lead'}
+
+
+def test_deactivated_event_designation_loses_colour(data, ots, events_enabled):
+    make_session(data, make_event(data), make_team(data, name='zz_green', color='Green'), 'evt_other')
+    event = make_event(data, active=False)
+    designate(data, event, make_team(data), make_user(data, 'zz_anna'))
+    ots.euds = [eud('a1', 'zz_anna')]
+    ots.profiles = {('locationTeam', 'a1'): 'Red', ('atakRoleType', 'a1'): 'HQ'}
+    etc.sync_event_team_colors()
+    assert ots.profiles == {}
+
+
+def test_parked_individual_loses_last_team_colour_value_checked(data, ots, events_enabled):
+    event = make_event(data, mode='individual')
+    team = make_team(data)
+    make_individual(data, event, team, 'zz_parked', parked=True)
+    ots.euds = [eud('p1', 'zz_parked'), eud('p2', 'zz_parked')]
+    ots.profiles = {('locationTeam', 'p1'): 'Red', ('atakRoleType', 'p1'): 'Team Member',
+                    ('locationTeam', 'p2'): 'Blue', ('atakRoleType', 'p2'): 'Medic'}
+    etc.sync_event_team_colors()
+    assert ots.profiles == {('locationTeam', 'p2'): 'Blue', ('atakRoleType', 'p2'): 'Medic'}
+
+
+def test_teamless_individual_gets_and_loses_nothing(data, ots, events_enabled):
+    event = make_event(data, mode='individual')
+    make_team(data)
+    make_individual(data, event, None, 'zz_new', parked=True)
+    ots.euds = [eud('n1', 'zz_new')]
+    ots.profiles = {('locationTeam', 'n1'): 'Red', ('atakRoleType', 'n1'): 'Team Member'}
+    etc.sync_event_team_colors()
+    assert ots.created == [] and ots.deleted == []
+
+
+def test_close_job_parked_individual_removes_colour_keeps_account(data, ots, app, monkeypatch):
+    monkeypatch.setattr(scheduler, 'app', app, raising=False)
+    event = make_event(data, end=-0.5, mode='individual')
+    session = make_individual(data, event, make_team(data), 'zz_player', parked=True)
+    data.session.commit()
+    ots.euds = [eud('p1', 'zz_player')]
+    ots.profiles = {('locationTeam', 'p1'): 'Red', ('atakRoleType', 'p1'): 'Team Member'}
+    jobs.close_expired_event_sessions()
+    data.session.expire_all()
+    assert ots.profiles == {}
+    assert EventSessionModel.query.get(session.id).closedAt is not None
+    assert getattr(ots, 'deactivated', []) == [] and getattr(ots, 'removed_users', []) == []
+
+
+def test_user_event_colors(data):
+    event = make_event(data, mode='individual')
+    red, blue = make_team(data), make_team(data, name='zz_blue', color='Blue')
+    user = make_user(data, 'zz_anna')
+    designate(data, event, red, user)
+    make_individual(data, make_event(data, mode='individual'), blue, 'zz_anna')
+    make_individual(data, event, None, 'zz_anna', parked=True)  # team-less: nothing
+    assert etc.user_event_colors(user) == {('Red', etc.LEADER_ROLES), ('Blue', etc.ROLE_VALUES)}
+
+
+def test_revoke_of_future_event_designation_makes_no_ots_calls(data, ots, events_enabled, monkeypatch):
+    from app.api_v1.events import _end_designation
+    calls = []
+    monkeypatch.setattr(ots, 'get_euds', lambda *a, **k: calls.append(1) or {'response': {'results': []}})
+    event = make_event(data, start=24, end=30)
+    team = make_team(data)
+    user = make_user(data, 'zz_anna')
+    d = designate(data, event, team, user)
+    assert etc.user_event_colors(user) == set()
+    _end_designation(event.id, team.id, d.userId, revoked_by=1)
+    assert calls == [] and ots.profile_reads == 0
+
+
+def test_expired_individual_player_gets_no_colour_and_loses_it(data, ots, events_enabled):
+    event = make_event(data, mode='individual')
+    team = make_team(data)
+    user = make_user(data, 'zz_expired')
+    user.expiryDate = datetime.now() - timedelta(days=1)
+    make_individual(data, event, team, 'ZZ_Expired')  # session usernames may differ in case
+    make_individual(data, event, team, 'zz_fine')
+    assert etc._build_desired_state([event]) == {'zz_fine': ('Red', 'Team Member')}
+    ots.euds = [eud('x1', 'ZZ_Expired')]
+    ots.profiles = {('locationTeam', 'x1'): 'Red', ('atakRoleType', 'x1'): 'Team Member'}
+    etc.sync_event_team_colors()
+    assert ots.profiles == {}

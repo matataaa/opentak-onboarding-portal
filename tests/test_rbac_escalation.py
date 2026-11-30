@@ -1150,6 +1150,8 @@ def test_events_admin_cannot_bind_privileged_code(client, event):
 
 def test_events_admin_can_bind_normal_code_and_administrator_privileged_code(client, event):
     ev, team = event
+    ev.playerAccessMode = 'shared'  # a new individual-mode player link takes no code
+    _db.session.commit()
     normal = add_code('zz-normal', 'zznormal')
     r = client.post(f'{API}/events/{ev.id}/links', headers=headers(add_user('zzevt', 'events_admin')),
                     json={'teamId': team.id, 'role': 'player', 'onboardingCodeId': normal.id})

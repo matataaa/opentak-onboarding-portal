@@ -13,7 +13,7 @@ function GroupsList() {
   const { t } = useTranslation();
   const dateFormat = useDateFormat();
   const queryClient = useQueryClient();
-  const { showError, confirm } = useNotification();
+  const { showError, showWarning, confirm } = useNotification();
   const { can } = useAuth();
   const canEdit = can('groups.edit');
   const canDelete = can('groups.delete');
@@ -117,9 +117,16 @@ function GroupsList() {
     onError: (err) => showError(err.response?.data?.error || t('admin.groups.failedSync')),
   });
 
+  // Sides an event still needs stay in OTS until the event ends
+  const warnKeptForEvent = (response) => {
+    const kept = response?.data?.keptForEvent;
+    if (kept?.length) showWarning(t('admin.groups.keptForEvent', { sides: kept.join(', ') }), 10000);
+  };
+
   const addMemberMutation = useMutation({
     mutationFn: (data) => groupsAPI.addMember(editing.id, data),
-    onSuccess: () => {
+    onSuccess: (response) => {
+      warnKeptForEvent(response);
       queryClient.invalidateQueries(['group-members', editing?.id]);
       queryClient.invalidateQueries(['groups']);
       queryClient.invalidateQueries(['users']);
@@ -133,7 +140,8 @@ function GroupsList() {
 
   const removeMemberMutation = useMutation({
     mutationFn: ({ username, direction }) => groupsAPI.removeMember(editing.id, username, direction),
-    onSuccess: () => {
+    onSuccess: (response) => {
+      warnKeptForEvent(response);
       queryClient.invalidateQueries(['group-members', editing?.id]);
       queryClient.invalidateQueries(['groups']);
       queryClient.invalidateQueries(['users']);

@@ -504,6 +504,7 @@ def update_user(user_id):
     username = user.username
     # Without a password the user has no OTS account yet; its groups are only stored locally
     push_groups = group_change and user.has_password is not False
+    kept_for_event = {}  # {group name: [sides]} kept in OTS because an event still needs them
     try:
         if group_change:
             new_groups_list = data.get('groups', [{'id': gid, 'direction': 'BOTH'} for gid in data.get('groupIds', [])])
@@ -511,6 +512,15 @@ def update_user(user_id):
             new_assocs = {g['id']: g.get('direction', 'BOTH') for g in new_groups_list}
             if push_groups:
                 source_groups, target_groups = _ots_group_pairs(old_assocs), _ots_group_pairs(new_assocs)
+                # Sides an event grant wants stay in OTS until the event ends; a dropped side a
+                # grant recorded as already held goes to the event, which removes it then
+                from app.api_v1.events import event_wanted_sides, hand_dropped_sides_to_events
+                event_pairs = {(name, side) for name, sides in event_wanted_sides(user.id).items() for side in sides}
+                kept = (source_groups - target_groups) & event_pairs
+                hand_dropped_sides_to_events(user.id, kept)
+                for name, side in sorted(kept):
+                    kept_for_event.setdefault(name, []).append(side)
+                source_groups, target_groups = source_groups | event_pairs, target_groups | event_pairs
 
             GroupUserAssociation.query.filter_by(user_id=user.id).delete()
             for g in new_groups_list:
@@ -605,6 +615,7 @@ def update_user(user_id):
             'callsign': user.callsign,
             'roles': [role.name for role in user.roles]
         },
+        **({'keptForEvent': kept_for_event} if kept_for_event else {}),
         **ignored_fields_body(ignored)
     }), 200
 
@@ -636,12 +647,17 @@ def delete_user(user_id):
     username = user.username
 
     try:
-        # Personal event leader designations reference the user (committed with the delete)
-        from app.api_v1.events import remove_user_leader_designations
+        # Personal event leader designations and event memberships reference the user (committed with the delete)
+        from app.api_v1.events import remove_user_event_memberships, remove_user_leader_designations
+        from app.services.event_team_colors import user_event_colors, remove_ended_event_colors
+        event_colors = user_event_colors(user)
         remove_user_leader_designations(user_id, int(get_jwt_identity()))
+        remove_user_event_memberships(user)
         UserModel.clear_references(user_id)
         db.session.delete(user)
         db.session.flush()
+        # Best effort, while OTS still has the user's devices; never blocks the delete
+        remove_ended_event_colors(username, event_colors)
 
         message = f'User {username} deleted from both OTS and the local database'
         try:

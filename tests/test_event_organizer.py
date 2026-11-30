@@ -300,11 +300,11 @@ def test_event_organizer_validation(client, db, ots, hq, admin, reader):
     assert (event.organizerTeamId, event.organizerDirection) == (hq['h'].id, 'OUT')
     assert ots.calls == []
 
-    r = client.post(API, headers=admin, json={'name': 'n', 'organizerDirection': 'X'})
+    r = client.post(API, headers=admin, json={'name': 'n', 'validUntil': '2099-01-01T10:00:00', 'organizerDirection': 'X'})
     assert r.status_code == 400
-    r = client.post(API, headers=admin, json={'name': 'n', 'organizerTeamId': hq['h'].id})
+    r = client.post(API, headers=admin, json={'name': 'n', 'validUntil': '2099-01-01T10:00:00', 'organizerTeamId': hq['h'].id})
     assert r.status_code == 400
-    r = client.post(API, headers=admin, json={'name': 'n', 'organizerDirection': 'BOTH'})
+    r = client.post(API, headers=admin, json={'name': 'n', 'validUntil': '2099-01-01T10:00:00', 'organizerDirection': 'BOTH'})
     assert r.status_code == 201
     assert (r.get_json()['organizerTeamId'], r.get_json()['organizerDirection']) == (None, 'BOTH')
     got = client.get('%s/%d' % (API, hq['eid']), headers=reader).get_json()

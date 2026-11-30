@@ -6483,7 +6483,7 @@
   ]
  },
  "event links": {
-  "200~{\"links\": [{\"direction\": \"BOTH\", \"eventId\": 1, \"eventTeamId\": 1, \"id\": 1, \"onboardingCode\": null, \"onboardingCodeId\": null, \"retrievable\": true, \"role\": \"player\", \"team\": {\"id\": 1, \"name\": \"A\"}, \"tokenVersion\": 1}, {\"direction\": \"BOTH\", \"eventId\": 1, \"eventTeamId\": 1, \"id\": 2, \"onboardingCode\": null, \"onboardingCodeId\": null, \"retrievable\": true, \"role\": \"leader\", \"team\": {\"id\": 1, \"name\": \"A\"}, \"tokenVersion\": 1}]}": [
+  "200~{\"links\": [{\"direction\": \"BOTH\", \"eventId\": 1, \"eventTeamId\": 1, \"id\": 1, \"legacyOnboardingCode\": false, \"onboardingCode\": null, \"onboardingCodeId\": null, \"retrievable\": true, \"role\": \"player\", \"team\": {\"id\": 1, \"name\": \"A\"}, \"tokenVersion\": 1}, {\"direction\": \"BOTH\", \"eventId\": 1, \"eventTeamId\": 1, \"id\": 2, \"legacyOnboardingCode\": false, \"onboardingCode\": null, \"onboardingCodeId\": null, \"retrievable\": true, \"role\": \"leader\", \"team\": {\"id\": 1, \"name\": \"A\"}, \"tokenVersion\": 1}]}": [
    "administrator",
    "events_admin",
    "events_readonly"

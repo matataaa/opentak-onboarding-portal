@@ -135,6 +135,11 @@ function UsersList() {
         showSuccess(t('admin.users.userUpdated'));
       }
       warnIgnoredFields(response, showWarning, t);
+      // Groups an event still needs stay in OTS until the event ends
+      const kept = response.data?.keptForEvent;
+      if (kept && Object.keys(kept).length) {
+        showWarning(t('admin.users.keptForEvent', { groups: Object.keys(kept).join(', ') }), 10000);
+      }
     },
     onError: (err) => {
       setError(mutationError(err, t('admin.users.failedUpdate'), 'admin.users.nothingChanged'));

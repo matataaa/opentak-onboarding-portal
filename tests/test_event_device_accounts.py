@@ -530,7 +530,9 @@ def test_individual_mode_untouched(client, ots, db):
     event = _event(db, mode='individual')
     team, link = _team_link(db, event)
     r = client.post('/api/v1/events/join/' + TOKEN + 'A')
-    assert r.status_code == 409  # no onboarding code configured, as before
+    # anonymous: log in first (players register with the event's registration code)
+    assert r.status_code == 200 and r.get_json()['loginRequired'] is True
+    assert 'registerPath' not in r.get_json()
     assert ots.users == [] and EventSessionModel.query.count() == 0
 
 
@@ -547,9 +549,11 @@ def test_shared_without_valid_until_rejected(client, db, world):
         identity=str(u.id), additional_claims={'roles': ['administrator']})}
     r = client.post('/api/v1/events', json={'name': 'n', 'playerAccessMode': 'shared'}, headers=h)
     assert r.status_code == 400
+    # validUntil is required in individual mode too
     r = client.post('/api/v1/events', json={'name': 'n', 'playerAccessMode': 'individual'}, headers=h)
-    assert r.status_code == 201
-    ind = r.get_json()['id']
+    assert r.status_code == 400
+    # an older individual event without an end time cannot become shared without one
+    ind = _event(db, mode='individual', until_hours=None).id
     assert client.put('/api/v1/events/%d' % ind, json={'playerAccessMode': 'shared'}, headers=h).status_code == 400
     ok = client.put('/api/v1/events/%d' % ind, headers=h, json={
         'playerAccessMode': 'shared', 'validUntil': '2099-01-01T10:00:00'})

@@ -60,6 +60,9 @@ class FakeOTS(BaseFakeOTS):
         if group in self.raise_after_remove:
             raise RuntimeError('remove committed, then failed')
 
+    def get_group_members(self, group_name):
+        return {'response': [{'username': u, 'direction': d} for u, g, d in sorted(self.members) if g == group_name]}
+
     def _snap(self, username):
         self.snapshots.append((username, {(g, d) for u, g, d in self.members if u == username}))
 

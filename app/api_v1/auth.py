@@ -45,10 +45,18 @@ def assign_ots_groups(username, onboarding_code, user=None):
         current_app.logger.warning(f"assign_ots_groups: no group associations found for onboarding code '{onboarding_code.name}' (id={onboarding_code.id})")
         return []
 
+    # The registration code of an event never gives a team group of that event: players get their team at the event
+    from app.api_v1.events import registration_code_team_group_ids
+    event_team_groups = registration_code_team_group_ids(onboarding_code)
+
     failed_groups = []
     for assoc in assocs:
         group = assoc.group
         current_app.logger.info(f"assign_ots_groups: processing group '{group.name}' (id={group.id}, active={group.active}, direction={assoc.direction})")
+
+        if group.id in event_team_groups:
+            current_app.logger.warning(f"assign_ots_groups: not giving {username} group '{group.name}': it is a team group of an event whose registration code is '{onboarding_code.name}'")
+            continue
 
         if not group.active:
             current_app.logger.info(f"assign_ots_groups: skipping inactive group {group.name}")
@@ -227,12 +235,28 @@ def login():
                 name = membership.get('group_name')
                 seen = ots_directions.get(name)
                 ots_directions[name] = membership['direction'] if seen in (None, membership['direction']) else 'BOTH'
+        # Sides an event added in OTS (event_group_grants, addedInOts) are not permanent
+        # memberships: they get no local row and do not count as listed by OTS, unless a
+        # local row already holds that side (a membership an admin gave). Otherwise they
+        # would outlive the event in the portal.
+        from app.models import GroupUserAssociation
+        from app.api_v1.events import event_only_sides, local_group_sides
+        event_only = event_only_sides(user.id, local_group_sides(user.id))
+
+        def non_event_sides(name):
+            """The sides OTS lists for this user in group name, minus the event-only ones."""
+            direction = ots_directions.get(name) if ots_directions is not None else None
+            return ({'IN', 'OUT'} if direction in (None, 'BOTH') else {direction}) - event_only.get(name, set())
+
         if ots_groups_data:
             current_app.logger.info(f"Login: User {username} - OTS groups: {ots_groups_data}")
             for group_data in ots_groups_data:
                 group_name = group_data.get('name') if isinstance(group_data, dict) else str(group_data)
                 if not group_name or EVENT_GROUP_RE.match(group_name):
                     continue  # portal-managed per-event groups stay out of the portal
+                remaining = non_event_sides(group_name)
+                if not remaining:
+                    continue  # only an event gives this membership
                 group = OTSGroupModel.get_by_name(group_name)
                 if not group:
                     group = OTSGroupModel.create_group(name=group_name, description="Auto-created from OTS")
@@ -243,13 +267,13 @@ def login():
                     # OTS reports the group again, so it exists
                     group.ots_missing_since = None
                 ots_direction = ots_directions.get(group_name) if ots_directions is not None else None
+                if group_name in event_only:
+                    ots_direction = 'BOTH' if remaining == {'IN', 'OUT'} else next(iter(remaining))
                 if group and group not in user.ots_groups:
-                    from app.models import GroupUserAssociation
                     login_assoc = GroupUserAssociation(group_id=group.id, user_id=user.id, direction=ots_direction or 'BOTH')
                     db.session.add(login_assoc)
                     current_app.logger.info(f"Login: Added group {group_name} to user {username}")
                 elif group and ots_direction:
-                    from app.models import GroupUserAssociation
                     login_assoc = GroupUserAssociation.query.filter_by(group_id=group.id, user_id=user.id).first()
                     if login_assoc and login_assoc.direction != ots_direction:
                         current_app.logger.info(f"Login: Direction of group {group_name} for user {username} {login_assoc.direction} -> {ots_direction}")
@@ -257,12 +281,13 @@ def login():
 
         if groups_listed:
             # Mirror removals: drop memberships OTS no longer lists for this user
-            from app.models import GroupUserAssociation
             ots_group_names = {
                 g.get('name') if isinstance(g, dict) else str(g) for g in ots_groups_data}
             if isinstance(ots_memberships, list):
                 ots_group_names.update(
                     m.get('group_name') for m in ots_memberships if isinstance(m, dict))
+            # A group OTS lists only through event-added sides counts as not listed
+            ots_group_names = {n for n in ots_group_names if n not in event_only or non_event_sides(n)}
             for login_assoc in GroupUserAssociation.query.filter_by(user_id=user.id).all():
                 group = login_assoc.group
                 if (group.name in ots_group_names or EVENT_GROUP_RE.match(group.name)
@@ -759,6 +784,8 @@ def register():
             # Commit all changes
             from app.models import db
             db.session.commit()
+            from app.api_v1.events import apply_registration_memberships
+            apply_registration_memberships(username)
 
             # Send welcome email (not verification email)
             try:
@@ -1176,6 +1203,8 @@ def verify_email():
         # Commit all changes
         from app.models import db
         db.session.commit()
+        from app.api_v1.events import apply_registration_memberships
+        apply_registration_memberships(pending.username)
 
         # Delete pending registration
         PendingRegistrationModel.delete_by_id(pending.id)
@@ -1827,6 +1856,8 @@ def approve_registration(token):
 
         db.session.commit()
         ots_user_created = False
+        from app.api_v1.events import apply_registration_memberships
+        apply_registration_memberships(pending.username)
 
         PendingRegistrationModel.delete_by_id(pending.id)
 

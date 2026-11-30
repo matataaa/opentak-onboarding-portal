@@ -169,8 +169,9 @@ def test_clearing_end_keeps_session_expiry(client, db, admin_headers):
     exp = datetime.now() + timedelta(days=1)
     db.session.add(EventSessionModel(eventId=ev.id, eventTeamId=team.id, expiresAt=exp))
     db.session.commit()
+    # validUntil can no longer be cleared (every event needs an end time)
     r = client.put(f'/api/v1/events/{ev.id}', headers=admin_headers, json={'validUntil': None})
-    assert r.status_code == 200
+    assert r.status_code == 400
     assert EventSessionModel.query.filter_by(eventId=ev.id).one().expiresAt == exp
 
 

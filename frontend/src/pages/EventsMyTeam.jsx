@@ -51,7 +51,9 @@ export default function EventsMyTeam() {
   });
 
   const handleMove = (account, teamId, confirmKey) => {
-    if (!window.confirm(t(confirmKey))) return;
+    // An individual player is a person with their own account, not a device
+    const key = account.mode === 'individual' ? confirmKey.replace(/Confirm$/, 'PlayerConfirm') : confirmKey;
+    if (!window.confirm(t(key))) return;
     moveAccount.mutate({ sessionId: account.id, teamId });
   };
 
@@ -132,6 +134,7 @@ export default function EventsMyTeam() {
             {data.reason === 'notRetrievable' ? t('eventsMyTeam.notRetrievable') : t('eventsMyTeam.missing')}
           </p>
         )}
+        {data.mode === 'individual' && <p className="events-my-team-sub">{t('eventsMyTeam.individualHint')}</p>}
       </section>
 
       {data.atakAvailable && (
@@ -213,8 +216,9 @@ export default function EventsMyTeam() {
                     <td>
                       {a.legacy
                         ? t('eventsMyTeam.statusLegacy')
-                        : (a.parked ? t('eventsMyTeam.statusParked') : t('eventsMyTeam.statusActive'))}
+                        : (a.parked ? t(a.team ? 'eventsMyTeam.statusParked' : 'eventsMyTeam.statusNoTeam') : t('eventsMyTeam.statusActive'))}
                       {a.role === 'leader' && <span className="events-my-team-leader-tag">{t('eventsMyTeam.leaderDevice')}</span>}
+                      {a.mode === 'individual' && <span className="events-my-team-leader-tag">{t('eventsMyTeam.playerAccount')}</span>}
                       {a.leaderName && <div className="events-my-team-hint">{t('eventsMyTeam.enrolledBy', { name: a.leaderName })}</div>}
                     </td>
                     <td className="events-my-team-actions">
